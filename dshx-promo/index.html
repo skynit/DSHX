@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 1920px; height: 1080px; overflow: hidden; background: #0d1b2a; font-family: Inter, NotoSC, sans-serif; }
+#wL, #spr, #hud { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#wL { transform-origin: 0 0; }
+#spr { transform-origin: 0 0; pointer-events: none; }
+#hud { pointer-events: none; }
+.px { position: absolute; image-rendering: pixelated; }
+
+/* subtitle caption pill */
+.cap { position: absolute; left: 50%; bottom: 68px; transform: translateX(-50%);
+  background: rgba(10,15,26,.72); backdrop-filter: blur(10px);
+  border-radius: 24px; padding: 10px 24px; white-space: nowrap;
+  font: 600 20px/1.4 NotoSC, Inter, sans-serif; color: #fff; letter-spacing: .5px; }
+
+/* chapter pill */
+.chap { position: absolute; left: 36px; top: 36px;
+  background: rgba(10,15,26,.8); backdrop-filter: blur(8px);
+  border-radius: 12px; padding: 8px 16px; display: flex; align-items: center; gap: 10px; }
+.chap b { font: 800 22px/1 Inter, sans-serif; color: #3578F6; }
+.chap span { font: 600 16px/1 NotoSC, Inter, sans-serif; color: rgba(255,255,255,.85); }
+
+/* spotlight vignette */
+.spot { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px;
+  pointer-events: none; }
+
+/* 4× speed tag */
+.ramp { position: absolute; right: 60px; top: 60px;
+  background: #3578F6; color: #fff; padding: 6px 14px; border-radius: 8px;
+  font: 700 16px Inter, sans-serif; }
+.ramp.blink { background: #1E5BD4; }
+
+/* fade overlay */
+.fade { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px;
+  background: #0d1b2a; }
+
+/* font faces */
+@font-face { font-family: Inter; src: url('fonts/Inter.ttf'); font-weight: 100 900; }
+@font-face { font-family: NotoSC; src: url('fonts/NotoSansSC-sub.ttf'); font-weight: 100 900; }
+@font-face { font-family: JetBrains; src: url('fonts/JetBrainsMono.ttf'); font-weight: 100 900; }
+</style>
+</head>
+<body>
+<div id="wL"></div>
+<div id="spr"></div>
+<div id="hud"></div>
+
+<script type="module">
+import { clamp, seg, eo, eio, hash } from '/core/lib.js';
+import * as UI from './ui.js';
+import * as DX from './dshx.js';
+import * as FM from './film.js';
+
+// expose hash for dust() in dshx.js
+window._LIB = { hash };
+
+window.DUR = FM.DUR;
+window.EV  = FM.EV.slice().sort((a, b) => a.t - b.t);
+
+const wL  = document.getElementById('wL');
+const spr = document.getElementById('spr');
+const hud = document.getElementById('hud');
+
+const tf = ([cx, cy, z]) =>
+  `translate(960px,540px) scale(${z}) translate(${-cx}px,${-cy}px)`;
+
+// ── Render phone(s) for current screen ───────────────────────────────────────
+function renderWorld(F) {
+  let html = UI.desk();
+
+  if (F.screen === 'outro') {
+    html += UI.outroBg(F.outroScale || 1, F.outroOp || 1);
+    return html;
+  }
+
+  if (F.split) {
+    // Split-screen: two phones at 0.72 scale, side by side
+    html += miniPhone(UI.screenTunnel({ device: 'A', msgs: 2 }), 650, 540, 0.72);
+    html += miniPhone(UI.screenTunnel({ device: 'B', msgs: 2, ai: true }), 1270, 540, 0.72);
+  } else {
+    const content = screenContent(F);
+    html += UI.phoneFrame(content, { glow: F.glow || 0 });
+  }
+
+  // Floating message bubble (world coords, not inside phone)
+  if (F.msgBubble > 0 && F.msgBubble < 1 && !F.split) {
+    const bubY = 870 - 400 * F.msgBubble;
+    const bubOp = F.msgBubble < .2 ? F.msgBubble / .2 : F.msgBubble > .8 ? (1 - F.msgBubble) / .2 : 1;
+    html += `<div style="position:absolute;left:780px;top:${bubY}px;
+      max-width:300px;padding:10px 16px;border-radius:18px 18px 18px 4px;
+      background:#3578F6;opacity:${bubOp}">
+      <span style="font:400 14px NotoSC,sans-serif;color:#fff">帮我整理一下今天的日程安排</span>
+    </div>`;
+  }
+
+  return html;
+}
+
+function screenContent(F) {
+  switch (F.screen) {
+    case 'title':     return UI.screenTitle();
+    case 'chat':      return UI.screenChat({ reply: F.chatReply || 0 });
+    case 'phone_ctrl':return UI.screenPhoneControl({ highlight: F.highlightRow ?? -1, speed: F.ramp ? 1 : 0 });
+    case 'tunnel':    return UI.screenTunnel({ device: 'A', msgs: 2 });
+    case 'webshare':  return UI.screenWebShare({ online: F.webOnline, spotlight: F.spotOp });
+    case 'knowledge': return UI.screenKnowledge({ highlight: F.highlightRow ?? -1 });
+    case 'microapp':  return UI.screenMicroApp({ progress: F.appProgress || 0, done: F.appDone });
+    default:          return UI.screenTitle();
+  }
+}
+
+function miniPhone(content, cx, cy, scale) {
+  const W = (390 + 16) * scale, H = (780 + 24) * scale;
+  const bx = cx - W / 2, by = cy - H / 2;
+  return `<div style="position:absolute;left:${bx}px;top:${by}px;
+    width:${W}px;height:${H}px;transform:scale(${scale});transform-origin:0 0">
+    <div style="transform:scale(${1 / scale});transform-origin:0 0;width:${(390+16)}px;height:${(780+24)}px">
+      ${UI.phoneFrame(content)}
+    </div>
+  </div>`;
+}
+
+// ── Anchor: world coords of a named element ───────────────────────────────────
+function anchor(key, fx = .5, fy = 0) {
+  const el = wL.querySelector(`[data-a="${key}"]`);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const [cx, cy, z] = lastCam;
+  return {
+    x: (r.left + r.width  * fx - 960) / z + cx,
+    y: (r.top  + r.height * fy - 540) / z + cy,
+    w: r.width  / z,
+    h: r.height / z,
+  };
+}
+
+// ── Sprites ───────────────────────────────────────────────────────────────────
+function renderSprites(F, t) {
+  if (F.screen === 'outro') {
+    // whale below logo
+    return DX.sprite({ x: F.whaleX, y: F.whaleY, px: F.whalePx,
+      eyes: F.whaleEyes, arms: F.whaleArms,
+      tail: F.whaleTail ?? (Math.sin(t * 4) > 0 ? 1 : -1),
+      shadow: 1 });
+  }
+  if (F.whaleOp <= 0) return '';
+
+  const tailPhase = Math.sin(t * 6) > 0 ? 1 : -1;
+  let h = DX.sprite({
+    x: F.whaleX, y: F.whaleY, px: F.whalePx,
+    flip: F.whaleFlip, sq: F.whaleSq, op: F.whaleOp,
+    eyes: F.whaleEyes, arms: F.whaleArms,
+    tail: F.whaleTail ?? tailPhase,
+    shadow: 1,
+  });
+
+  // phone prop when in intro
+  if (F.whalePencil) {
+    h += DX.PHONE(F.whaleX + F.whalePx * 8, F.whaleY - F.whalePx * 5, 4);
+  }
+  return h;
+}
+
+// ── HUD ───────────────────────────────────────────────────────────────────────
+function renderHud(F, t) {
+  let h = '';
+  const scr = p => ({ x: (p.x - lastCam[0]) * lastCam[2] + 960,
+                      y: (p.y - lastCam[1]) * lastCam[2] + 540 });
+
+  // spotlight
+  if (F.spotlight && F.spotOp > 0) {
+    const p = anchor(F.spotlight, .5, .5);
+    if (p) {
+      const s = scr(p);
+      const r = Math.max(p.w, p.h) * lastCam[2] * .8 + 50;
+      h += `<div class="spot" style="opacity:${F.spotOp};background:radial-gradient(ellipse ${r*1.6}px ${r}px at ${s.x}px ${s.y}px, transparent 60%, rgba(10,15,26,.65) 100%)"></div>`;
+    }
+  }
+  // ramp
+  if (F.ramp) h += `<div class="ramp${F.rampBlink?' blink':''}">▶▶ 4×</div>`;
+  // chapter pill
+  if (F.chapter && F.chapOp > 0) {
+    const parts = F.chapter.split('  ');
+    h += `<div class="chap" style="opacity:${F.chapOp}"><b>${parts[0]}</b><span>${parts[1]||''}</span></div>`;
+  }
+  // subtitle
+  if (F.sub && F.subOp > 0) {
+    h += `<div class="cap" style="opacity:${F.subOp}">${F.sub}</div>`;
+  }
+  // fade overlay
+  if (F.fade > 0) h += `<div class="fade" style="opacity:${F.fade}"></div>`;
+
+  hud.innerHTML = h;
+}
+
+// ── Main render ───────────────────────────────────────────────────────────────
+let lastCam = [...FM.camAt(0)];
+
+function render(t) {
+  const F = FM.frame(t);
+  lastCam = F.cam;
+
+  wL.innerHTML = renderWorld(F);
+  wL.style.transform = tf(F.cam);
+  spr.style.transform = tf(F.cam);
+  spr.innerHTML = renderSprites(F, t);
+  renderHud(F, t);
+}
+
+window.render = render;
+
+await document.fonts.load('16px Inter');
+await document.fonts.load('16px NotoSC');
+await document.fonts.load('14px JetBrains');
+
+const Q = new URLSearchParams(location.search);
+render(+(Q.get('t') || 0));
+window.READY = true;
+</script>
+</body>
+</html>
