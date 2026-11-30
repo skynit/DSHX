@@ -32,6 +32,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URI
 
@@ -44,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var enginePage by mutableStateOf<String?>(null)
     private var accessibilityNotice by mutableStateOf(false)
     private var accessibilityHandled = false
+    private val accessibility get() = (application as DshApp).accessibility
     private val engine get() = (application as DshApp).engine
     private val voice get() = (application as DshApp).voice
     private val tunnelChat get() = (application as DshApp).tunnelChat
@@ -214,6 +217,11 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW && engineLink(intent.dataString.orEmpty()) == "chat") enginePage = "chat"
         startup = savedInstanceState?.getBoolean("startup", true) ?: true
         accessibilityHandled = savedInstanceState?.getBoolean("accessibilityHandled") ?: false
+        lifecycleScope.launch {
+            accessibility.state.collect { state ->
+                accessibilityNotice = !accessibilityHandled && state.needsPermission
+            }
+        }
         backupPicking = savedInstanceState?.getBoolean("backupPicking") ?: false
         knowledgePicking = savedInstanceState?.getBoolean("knowledgePicking") ?: false
         knowledgePick = savedInstanceState?.getString("knowledgePick")
@@ -422,16 +430,15 @@ class MainActivity : ComponentActivity() {
         engine.phone.resume()
         engine.phone.device.attach(this)
         phoneRevision++
-        (application as DshApp).accessibility.refresh()
-        accessibilityNotice = !accessibilityHandled && !engine.phone.accessibilityEnabled()
+        accessibility.refresh()
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        (application as DshApp).accessibility.setFocused(hasFocus)
+        accessibility.setFocused(hasFocus)
     }
 
     override fun onPause() {
-        (application as DshApp).accessibility.setFocused(false)
+        accessibility.setFocused(false)
         engine.phone.device.detach(this)
         super.onPause()
     }

@@ -1532,6 +1532,36 @@ class CoreTest {
         } finally { page.pause().stop().destroy() }
     }
 
+    @Test fun accessibilityNoticeFollowsAuthorizationAndConnectionWhileThePageIsOpen() {
+        val page = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val activity = page.get()
+        val main = shadowOf(Looper.getMainLooper())
+        fun notice() = ReflectionHelpers.callInstanceMethod<Boolean>(activity, "getAccessibilityNotice")
+        val key = android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        val own = android.content.ComponentName(activity, PhoneService::class.java).flattenToShortString()
+        fun setServices(value: String) {
+            android.provider.Settings.Secure.putString(activity.contentResolver, key, value)
+            main.idle()
+        }
+        try {
+            main.idle()
+            assertTrue(notice())
+            setServices(own)
+            assertFalse(notice())
+            setServices("another.app/.Reader")
+            assertTrue(notice())
+            val service = phoneService()
+            try {
+                main.idle()
+                assertFalse(notice())
+                page.pause().resume()
+                assertFalse(notice())
+            } finally { service.destroy() }
+            main.idle()
+            assertTrue(notice())
+        } finally { page.pause().stop().destroy() }
+    }
+
     @Test fun settingsDetailsReturnToOverviewBeforeLeavingSettings() {
         val details = listOf(AppPage.Assistant, AppPage.VoiceOptions, AppPage.Tasks, AppPage.Permissions, AppPage.Hosting, AppPage.Backup)
         details.forEach { page ->
@@ -5662,6 +5692,7 @@ class CoreTest {
         recovery.setAutomatic(true)
         main.idleFor(2, TimeUnit.SECONDS)
         assertTrue(recovery.state.value.repairing)
+        assertFalse(recovery.state.value.needsPermission)
         assertEquals(other, services())
         main.idleFor(1, TimeUnit.SECONDS)
         assertEquals("$other:$own", services())
@@ -7764,7 +7795,21 @@ class CoreTest {
         assertTrue(appEvent(JSONObject().put("outcome", "completed")).contains("未确认"))
         assertTrue(appEvent(JSONObject().put("outcome", "confirmed")).contains("已确认"))
         assertTrue(appEvent(JSONObject().put("outcome", "unknown")).contains("未重放"))
-        assertEquals("已停用", appState(JSONObject().put("enabled", false), JSONObject()))
+        val ungranted = AccessibilityRecovery.State(enabled = false, connected = false, automatic = false, canRepair = false, repairing = false)
+        assertEquals("已停用", appState(JSONObject().put("enabled", false), JSONObject(), ungranted))
+    }
+
+    @Test fun microAppPermissionStatusUsesLiveAccessibilityState() {
+        val app = JSONObject().put("enabled", true).put("package", JSONObject()
+            .put("capabilities", JSONArray().put("screen.observe")))
+        val ungranted = AccessibilityRecovery.State(enabled = false, connected = false, automatic = false, canRepair = false, repairing = false)
+
+        assertEquals("等待无障碍权限", appState(app, null, ungranted))
+        assertEquals("无障碍未连接", appState(app, null, ungranted.copy(enabled = true)))
+        assertEquals("正在尝试恢复连接", appState(app, null, ungranted.copy(repairing = true)))
+        assertEquals("暂时无法操作手机", appState(app, null, ungranted.copy(connected = true)))
+        val ready = JSONObject().put("phone", JSONObject().put("ready", true))
+        assertEquals("正在监听", appState(app, ready, ungranted.copy(enabled = true, connected = true)))
     }
 
     @Test fun microAppRollbackRejectsAnExternallyModifiedHistoricalVersion() {

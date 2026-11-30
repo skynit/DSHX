@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** 应用进程内的恢复入口；服务始终由 Android 连接。所有写入和状态通知在主线程执行。 */
 internal class AccessibilityRecovery(private val context: Context) {
-    data class State(val enabled: Boolean, val connected: Boolean, val automatic: Boolean, val canRepair: Boolean, val repairing: Boolean)
+    data class State(val enabled: Boolean, val connected: Boolean, val automatic: Boolean, val canRepair: Boolean, val repairing: Boolean) {
+        val needsPermission: Boolean get() = !enabled && !connected && !repairing
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val settings = context.getSharedPreferences("phone", Context.MODE_PRIVATE)

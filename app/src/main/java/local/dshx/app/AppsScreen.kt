@@ -248,7 +248,7 @@ internal fun AppsSettings(running: Boolean, phoneRevision: Int, call: (String, J
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                 maxItemsInEachRow = columns) {
                 rows.forEach { row -> key(row.getString("id")) {
-                    AppTile(row.optString("name"), Modifier.width(width), state = appState(row, status),
+                    AppTile(row.optString("name"), Modifier.width(width), state = appState(row, status, accessibility),
                         open = { selected = row.getString("id") }) {
                         AppSymbol(row.getString("id"), size = 68.dp)
                     }
@@ -278,7 +278,7 @@ internal fun AppsSettings(running: Boolean, phoneRevision: Int, call: (String, J
                     }
                 }
                 Text(app.optString("description"), fontSize = 14.sp, lineHeight = 22.sp, color = colors.onSurfaceVariantSummary)
-                AppStatus(appState(app, status))
+                AppStatus(appState(app, status, accessibility))
                 app.optString("error").takeIf(String::isNotBlank)?.let { AppNotice(it, error = true) }
                 status?.optJSONObject("runtime")?.optJSONObject(selected)?.takeUnless { it.isNull("error") }?.optString("error")?.takeIf(String::isNotBlank)?.let { AppNotice(it, error = true) }
             }
@@ -287,7 +287,7 @@ internal fun AppsSettings(running: Boolean, phoneRevision: Int, call: (String, J
             SettingsSwitch("启用", "在本机运行，可随时关闭。", enabled, !loading && !app.has("error")) { on ->
                 mutate(if (on) "enable" else "disable", JSONObject().put("id", selected).apply { if (on) put("settings", draft) })
             }
-            if (app.optJSONObject("package")?.getJSONArray("capabilities")?.let { values -> (0 until values.length()).any { values.getString(it).startsWith("screen.") } } == true && status?.optJSONObject("phone")?.optBoolean("accessibility") != true) {
+            if (usesAccessibility(app) && accessibility.needsPermission) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { Action("打开无障碍设置", { permission("accessibility") }) }
             }
         }
@@ -497,20 +497,22 @@ private fun AppStatus(label: String) {
     }
 }
 
-internal fun appState(app: JSONObject, status: JSONObject?): String = when {
+private fun usesAccessibility(app: JSONObject): Boolean =
+    app.optJSONObject("package")?.getJSONArray("capabilities")?.let { values ->
+        (0 until values.length()).any { values.getString(it).startsWith("screen.") }
+    } == true
+
+internal fun appState(app: JSONObject, status: JSONObject?, accessibility: AccessibilityRecovery.State): String = when {
     app.has("error") -> "应用包需要修复"
     status?.optJSONObject("runtime")?.optJSONObject(app.optString("id"))?.let { !it.isNull("error") } == true -> "运行失败"
     !app.optBoolean("enabled") -> "已停用"
     !status?.optString("runtimeError").isNullOrBlank() -> "文件发生变化，已暂停"
     app.optJSONObject("package")?.has("background") == true && status?.optJSONObject("runtime")?.optJSONObject(app.optString("id"))?.optBoolean("background") != true -> "后台启动中"
-    app.optJSONObject("package")?.getJSONArray("capabilities")?.let { values -> (0 until values.length()).any { values.getString(it).startsWith("screen.") } } != true -> "已启用"
-    else -> status?.optJSONObject("phone").let { phone ->
-        when {
-            phone?.optBoolean("accessibility") == true -> if (phone.optBoolean("ready")) "正在监听" else "暂时无法操作手机"
-            phone?.optBoolean("accessibilityEnabled") == true -> "无障碍未连接"
-            else -> "等待无障碍权限"
-        }
-    }
+    !usesAccessibility(app) -> "已启用"
+    accessibility.connected -> if (status?.optJSONObject("phone")?.optBoolean("ready") == true) "正在监听" else "暂时无法操作手机"
+    accessibility.repairing -> "正在尝试恢复连接"
+    accessibility.needsPermission -> "等待无障碍权限"
+    else -> "无障碍未连接"
 }
 
 internal fun appEvent(event: JSONObject): String {
