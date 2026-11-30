@@ -5650,13 +5650,14 @@ class CoreTest {
         assertEquals(ToolPolicy.FULL, policy.mode("instance", "root"))
     }
 
-    @Test @Config(sdk = [26, 34])
+    @Test @Config(sdk = [26, 28, 34])
     fun phoneControlStatusReportsScreenshotSupportAndReadinessForTheAndroidVersion() {
         val context = RuntimeEnvironment.getApplication()
         val control = PhoneControl(context)
         val initial = control.execute("status", JSONObject(), "root") { true }
         assertTrue(initial.getBoolean("ok"))
         assertEquals(Build.VERSION.SDK_INT == 34, initial.getBoolean("screenshotSupported"))
+        assertEquals(Build.VERSION.SDK_INT >= 28, initial.getBoolean("systemScreenshotSupported"))
         assertEquals(Build.VERSION.SDK_INT >= 30, initial.getBoolean("coordinateSupported"))
         assertTrue(initial.getBoolean("enabled"))
         listOf("accessibility", "ready", "screenshotReady").forEach { key ->
@@ -5677,6 +5678,7 @@ class CoreTest {
             assertTrue(ready.getBoolean("ready"))
             assertFalse(ready.getBoolean("locked"))
             assertEquals(Build.VERSION.SDK_INT == 34, ready.getBoolean("screenshotReady"))
+            assertEquals(Build.VERSION.SDK_INT >= 28, ready.getJSONObject("modes").getJSONObject("screenshot").getBoolean("ready"))
             control.setEnabled(false)
             assertFalse(control.status().getBoolean("ready"))
             assertFalse(control.status().getBoolean("screenshotReady"))
@@ -5794,6 +5796,37 @@ class CoreTest {
         phoneFailure("invalid_args", call("settings", JSONObject().put("page", "android.settings.AIRPLANE_MODE_SETTINGS")))
         phoneFailure("wrong_thread", call("set_alarm", alarm().put("days", JSONArray(listOf(1, 7)))))
         phoneFailure("wrong_thread", call("set_timer", JSONObject().put("seconds", 15)))
+    }
+
+    @Test fun phoneControlKeepsApiAccessibilityAndScreenshotModesIndependent() {
+        val control = PhoneControl(RuntimeEnvironment.getApplication())
+        fun call(name: String, args: JSONObject = JSONObject()) = control.execute(name, args, "root") { true }
+        val modes = call("status").getJSONObject("modes")
+        assertTrue(modes.getJSONObject("api").getBoolean("enabled"))
+        control.setMode("accessibility", false)
+        phoneFailure("mode_disabled", call("observe"))
+        phoneFailure("wrong_thread", call("screenshot"))
+        phoneFailure("wrong_thread", call("api_catalog"))
+        control.setMode("api", false)
+        phoneFailure("mode_disabled", call("next_alarm"))
+        phoneFailure("mode_disabled", call("api_catalog"))
+        control.setMode("screenshot", false)
+        phoneFailure("mode_disabled", call("screenshot"))
+        control.setMode("accessibility", true)
+        phoneFailure("mode_disabled", call("key", JSONObject().put("name", "system_screenshot")))
+        phoneFailure("wrong_thread", call("key", JSONObject().put("name", "home")))
+        control.resume()
+        assertFalse(call("status").getJSONObject("modes").getJSONObject("api").getBoolean("enabled"))
+    }
+
+    @Test fun phoneControlRejectsUnknownApiOperationsAndUndeclaredFields() {
+        val control = PhoneControl(RuntimeEnvironment.getApplication())
+        fun call(name: String, args: JSONObject) = control.execute(name, args, "root") { true }
+        phoneFailure("unknown_api_operation", call("api", JSONObject().put("operation", "arbitrary_intent")))
+        phoneFailure("invalid_args", call("api", JSONObject().put("operation", "audio_state").put("arguments", true)))
+        phoneFailure("invalid_args", call("api", JSONObject().put("operation", "audio_state")
+            .put("arguments", JSONObject().put("package", "other.app"))))
+        phoneFailure("wrong_thread", call("api", JSONObject().put("operation", "audio_state")))
     }
 
     @Test fun phoneHonorAlarmRejectsTypedValuesThatNeverReachedThePicker() {

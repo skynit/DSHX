@@ -19,6 +19,7 @@ import java.util.ArrayList
 /** 只构造预先定义的公开 Android 请求，参数不能指定任意 Intent 或组件。 */
 internal class AndroidActions(private val context: Context, private val device: PhoneDevice) {
     private data class Fields(val required: Set<String>, val optional: Set<String> = emptySet())
+    fun names() = methods.toList()
 
     fun validate(method: String, args: JSONObject) {
         val fields = actions.getValue(method)
@@ -71,6 +72,11 @@ internal class AndroidActions(private val context: Context, private val device: 
                 val intent = Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hour)
                     .putExtra(AlarmClock.EXTRA_MINUTES, minute).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                     .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                if (args.has("ringtone")) {
+                    if (string("ringtone") != "silent") invalid()
+                    intent.putExtra(AlarmClock.EXTRA_RINGTONE, AlarmClock.VALUE_RINGTONE_SILENT)
+                }
+                if (args.has("vibrate")) intent.putExtra(AlarmClock.EXTRA_VIBRATE, args.opt("vibrate") as? Boolean ?: invalid())
                 if (args.has("date")) {
                     val date = runCatching { LocalDate.parse(string("date")) }.getOrElse { invalid() }
                     val now = ZonedDateTime.now()
@@ -132,7 +138,7 @@ internal class AndroidActions(private val context: Context, private val device: 
             "sound" to Settings.ACTION_SOUND_SETTINGS, "display" to Settings.ACTION_DISPLAY_SETTINGS,
             "accessibility" to Settings.ACTION_ACCESSIBILITY_SETTINGS, "location" to Settings.ACTION_LOCATION_SOURCE_SETTINGS)
         private val actions = mapOf(
-            "set_alarm" to Fields(setOf("hour", "minute"), setOf("date", "days", "label")),
+            "set_alarm" to Fields(setOf("hour", "minute"), setOf("date", "days", "label", "ringtone", "vibrate")),
             "set_timer" to Fields(setOf("seconds"), setOf("label")),
             "show_alarms" to Fields(emptySet()), "show_timers" to Fields(emptySet()), "next_alarm" to Fields(emptySet()),
             "calendar_event" to Fields(setOf("title", "start", "end"), setOf("location", "description")),

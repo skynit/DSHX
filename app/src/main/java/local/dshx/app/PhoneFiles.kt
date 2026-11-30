@@ -179,6 +179,14 @@ internal class PhoneFiles(private val context: Context) {
             return ParcelFileDescriptor.AutoCloseInputStream(fd)
         } catch (error: Exception) { fd.close(); throw error }
     }
+
+    internal fun readVpnProfile(path: String, check: () -> Unit): JSONObject {
+        if (!path.startsWith("workspace:")) invalidApi()
+        return input(path).use {
+            val data = bounded(it, check)
+            try { JSONObject(data.toString(Charsets.UTF_8)) } catch (_: org.json.JSONException) { invalidApi() }
+        }
+    }
     private fun read(path: String, check: () -> Unit, stream: AtomicReference<Closeable?>, signal: CancellationSignal): JSONObject {
         if (path.startsWith("shared:")) {
             val doc = document(path.removePrefix("shared:"), check, signal)
@@ -268,6 +276,127 @@ internal class PhoneFiles(private val context: Context) {
             complete = true
             return PhoneControl.success().put("uri", uri.toString()).put("mime", resolver.getType(uri) ?: "application/octet-stream")
         } finally { if (!complete) target.delete() }
+    }
+
+    internal fun prepareShare(path: String, check: () -> Unit): JSONObject =
+        share(path, check, AtomicReference())
+
+    internal fun readBarcode(path: String, check: () -> Unit): JSONObject {
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        input(path).use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+        if (options.outWidth <= 0 || options.outHeight <= 0) throw PhoneFailure("invalid_image", "无法识别工作区图片格式")
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2400) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        check()
+        val image = input(path).use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+            ?: throw PhoneFailure("invalid_image", "无法读取工作区图片")
+        try {
+            val pixels = IntArray(image.width * image.height)
+            image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+            val source = com.google.zxing.RGBLuminanceSource(image.width, image.height, pixels)
+            val binary = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+            val value = try { com.google.zxing.MultiFormatReader().decode(binary, mapOf(com.google.zxing.DecodeHintType.TRY_HARDER to true)) }
+                catch (_: com.google.zxing.NotFoundException) { throw PhoneFailure("barcode_not_found", "图片中未识别到二维码或条码") }
+            check()
+            return PhoneReply.success().put("format", value.barcodeFormat.toString()).put("text", value.text.take(4000))
+        } finally { image.recycle() }
+    }
+
+    internal fun newCapture(extension: String = "jpg"): Uri {
+        val folder = File(context.cacheDir, "phone-sharing").apply { mkdirs() }
+        val target = File(folder, "${UUID.randomUUID()}.$extension")
+        return FileProvider.getUriForFile(context, context.packageName + ".phone.files", target)
+    }
+
+    internal fun importSelection(uri: Uri?, check: () -> Unit, mimeOverride: String? = null): JSONObject {
+        if (uri?.scheme != "content") throw PhoneFailure("file_unavailable", "系统未返回可读取的文件")
+        val mime = mimeOverride ?: resolver.getType(uri) ?: "application/octet-stream"
+        val extension = if (mime == "text/x-vcard") "vcf" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            ?.takeIf { it.matches(Regex("[a-zA-Z0-9]{1,10}")) }
+        val name = "phone-${UUID.randomUUID()}" + (extension?.let { ".$it" } ?: "")
+        val output = File(workspace, name)
+        if (!output.createNewFile()) throw PhoneFailure("file_unavailable", "无法创建工作区文件")
+        var complete = false
+        try {
+            val source = resolver.openInputStream(uri) ?: throw PhoneFailure("file_unavailable", "无法读取系统返回的文件")
+            source.use { input -> output.outputStream().use { copy(input, it, check) } }
+            complete = true
+            return PhoneReply.success().put("result", "imported").put("path", "workspace:$name").put("mime", mime)
+        } finally {
+            if (!complete) output.delete()
+            if (uri.authority == context.packageName + ".phone.files") runCatching { resolver.delete(uri, null, null) }
+        }
+    }
+
+    internal fun saveSelection(path: String, uri: Uri?, check: () -> Unit): JSONObject {
+        if (uri?.scheme != "content" || !DocumentsContract.isDocumentUri(context, uri))
+            throw PhoneFailure("file_unavailable", "系统未返回可写入的目标文件")
+        var complete = false
+        try {
+            input(path).use { source ->
+                val target = resolver.openOutputStream(uri, "wt") ?: throw PhoneFailure("file_unavailable", "无法写入系统返回的文件")
+                target.use { copy(source, it, check) }
+            }
+            complete = true
+            return PhoneReply.success().put("result", "saved")
+        } finally { if (!complete) runCatching { DocumentsContract.deleteDocument(resolver, uri) } }
+    }
+
+    internal fun manage(action: String, path: String, target: String, name: String, query: String,
+                        check: () -> Unit, dispatch: () -> Unit): JSONObject {
+        val signal = CancellationSignal()
+        synchronized(jobs) { active++ }
+        try {
+            val source = document(path, check, signal, write = action != "search")
+            if (action == "search") {
+                if (source.mime != DocumentsContract.Document.MIME_TYPE_DIR) invalidApi()
+                val result = JSONArray()
+                val queue = ArrayDeque<Pair<String, Document>>()
+                queue.add(path to source)
+                val seen = mutableSetOf<Uri>()
+                var scanned = 0
+                while (queue.isNotEmpty() && result.length() < 100 && scanned < 1000 && seen.size < 150) {
+                    val (prefix, dir) = queue.removeFirst()
+                    if (!seen.add(dir.uri)) continue
+                    for (row in children(dir.uri, check, signal)) {
+                        if (++scanned > 1000 || result.length() >= 100) break
+                        val relative = listOf(prefix, row.name).filter(String::isNotEmpty).joinToString("/")
+                        val directory = row.mime == DocumentsContract.Document.MIME_TYPE_DIR
+                        if (row.name.contains(query, ignoreCase = true)) result.put(JSONObject()
+                            .put("path", "shared:$relative").put("directory", directory))
+                        if (directory && queue.size < 150 && parts(relative).size < 15) queue.add(relative to row)
+                    }
+                }
+                return PhoneReply.success().put("entries", result)
+                    .put("bounded", queue.isNotEmpty() || result.length() == 100 || scanned >= 1000)
+            }
+            if (action != "mkdir" && path.isEmpty()) throw PhoneFailure("path_denied", "不能直接修改已授权的根目录")
+            val parent = if (action == "move") document(path.substringBeforeLast('/', ""), check, signal, write = true) else null
+            val destination = if (action == "move" || action == "copy") {
+                if (target == path || target.startsWith("$path/")) invalidApi()
+                document(target, check, signal, write = true)
+            } else null
+            if (destination != null && destination.mime != DocumentsContract.Document.MIME_TYPE_DIR ||
+                action == "mkdir" && source.mime != DocumentsContract.Document.MIME_TYPE_DIR) invalidApi()
+            check()
+            dispatch()
+            val changed = when (action) {
+                "mkdir" -> DocumentsContract.createDocument(resolver, source.uri, DocumentsContract.Document.MIME_TYPE_DIR, name) != null
+                "rename" -> DocumentsContract.renameDocument(resolver, source.uri, name) != null
+                "copy" -> DocumentsContract.copyDocument(resolver, source.uri, requireNotNull(destination).uri) != null
+                "move" -> DocumentsContract.moveDocument(resolver, source.uri, requireNotNull(parent).uri, requireNotNull(destination).uri) != null
+                "delete" -> DocumentsContract.deleteDocument(resolver, source.uri)
+                else -> invalidApi()
+            }
+            if (!changed) throw PhoneFailure("write_failed", "文件提供方未执行指定操作")
+            return PhoneReply.success().put("result", "applied")
+        } finally {
+            synchronized(jobs) {
+                active--
+                if (active == 0) { releases.filter { it.toString() != directory() }.forEach(::release); releases.clear() }
+            }
+        }
     }
 
     private data class Document(val uri: Uri, val name: String, val mime: String)

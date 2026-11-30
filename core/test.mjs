@@ -2410,6 +2410,7 @@ test('phone bridge real plugin registers screen, native Android and export tools
   const ctx = new Context();
   const parameters = {
     phone_status: [], phone_apps: ['query', 'userOnly'], phone_open: ['package'], phone_observe: ['tree'],
+    phone_api_catalog: [], phone_api: ['operation', 'arguments'],
     phone_click: ['snapshot', 'node', 'after', 'alarmDate', 'alarmHour', 'alarmMinute'], phone_input: ['snapshot', 'node', 'text', 'after'],
     phone_scroll: ['snapshot', 'node', 'direction', 'after'], phone_back: [], phone_home: [], phone_screenshot: [],
     phone_device: [], phone_key: ['name'], phone_tap: ['screenshot', 'x', 'y'], phone_swipe: ['screenshot', 'x', 'y', 'endX', 'endY', 'ms'],
@@ -2417,7 +2418,7 @@ test('phone bridge real plugin registers screen, native Android and export tools
     phone_notify: ['title', 'text'], phone_toast: ['text'], phone_ask: ['question', 'options'], phone_vibrate: ['ms'],
     phone_share: ['text', 'path'], phone_open_url: ['url'], phone_overlay: ['text'], phone_location: ['fresh'],
     phone_sensors: [], phone_sensor: ['name'], phone_torch: ['on'],
-    phone_set_alarm: ['hour', 'minute', 'date', 'days', 'label'], phone_set_timer: ['seconds', 'label'],
+    phone_set_alarm: ['hour', 'minute', 'date', 'days', 'label', 'ringtone', 'vibrate'], phone_set_timer: ['seconds', 'label'],
     phone_show_alarms: [], phone_show_timers: [], phone_next_alarm: [],
     phone_calendar_event: ['title', 'start', 'end', 'location', 'description'],
     phone_dial: ['number'], phone_sms_draft: ['number', 'body'], phone_email_draft: ['address', 'subject', 'body'],
@@ -2447,7 +2448,8 @@ test('phone bridge real plugin registers screen, native Android and export tools
       assert.deepEqual(tool.output.render({}, { accepted: true }), [{ type: 'text', text: '{"accepted":true}' }]);
       if (required.length) await assert.rejects(tool.execute({}, {}), { code: 'INVALID_ARGS' });
     }
-    assert.equal(Object.keys(parameters).length, 41);
+    assert.equal(Object.keys(parameters).length, 43);
+    assert.equal(ctx.tools.get('phone_api').parameters.properties.arguments.additionalProperties, true);
     for (const [name, args] of [
       ['phone_tap', { screenshot: 's', x: 1.5, y: 0 }],
       ['phone_torch', { on: 'true' }],
@@ -2457,6 +2459,7 @@ test('phone bridge real plugin registers screen, native Android and export tools
       ['phone_set_alarm', { hour: 8, minute: 30, days: ['monday'] }],
       ['phone_set_timer', { seconds: 2.5 }],
       ['phone_settings', { page: 'arbitrary-intent' }],
+      ['phone_api', { operation: 'audio_state', arguments: 'not-an-object' }],
     ]) await assert.rejects(ctx.tools.get(name).execute(args, {}), { code: 'INVALID_ARGS' });
     await assert.rejects(ctx.tools.get('phone_export_session').execute({ session: 'another-session' }, {}), /需要当前原生会话/);
     const scroll = ctx.tools.get('phone_scroll');
@@ -2774,6 +2777,32 @@ if (process.env.DSHX_PHONE_DEVICE_AUDIT === '1') {
         assert.equal(status.ready, true, 'enable phone control and accessibility, unlock the screen and keep it awake');
         assert.equal(status.screenshotSupported, true, 'the device audit requires Android API 30 or newer');
         assert.equal(status.screenshotReady, true);
+        for (const key of ['api', 'accessibility', 'screenshot']) assert.equal(status.modes[key].ready, true);
+      });
+      await check('android_api', async () => {
+        const catalog = await phone('api_catalog');
+        for (const operation of ['audio_state', 'reminder_write', 'media_query', 'screen_record']) {
+          assert.ok(catalog.operations.some(row => row.name === operation));
+        }
+        const api = (operation, args = {}) => phone('api', { operation, arguments: args });
+        const audio = await api('audio_state');
+        assert.ok(Number.isInteger(audio.volumes.alarm.value));
+        assert.ok(audio.volumes.alarm.max >= audio.volumes.alarm.value);
+        const time = Date.now() + 3 * 86400000;
+        let id;
+        try {
+          const created = await api('reminder_write', { action: 'create', kind: 'alarm', at: new Date(time).toISOString(),
+            label: 'DSHX 模拟器验收' });
+          id = created.id;
+          assert.equal(created.triggerAtMs, time);
+          const moved = await api('reminder_write', { action: 'update', id, kind: 'alarm',
+            at: new Date(time + 60000).toISOString(), label: 'DSHX 模拟器验收' });
+          assert.equal(moved.triggerAtMs, time + 60000);
+          assert.ok((await api('reminders')).items.some(row => row.id === id && row.triggerAtMs === moved.triggerAtMs));
+        } finally {
+          if (id) await api('reminder_write', { action: 'cancel', id });
+        }
+        assert.ok(!(await api('reminders')).items.some(row => row.id === id));
       });
       await check('apps', async () => {
         const value = await phone('apps');

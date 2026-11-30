@@ -186,6 +186,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val phonePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { phoneRevision++ }
+    private val healthPermissions = registerForActivityResult(
+        androidx.health.connect.client.PermissionController.createRequestPermissionResultContract()
+    ) { phoneRevision++ }
     private val phoneDirectory = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         val uri = data?.data
@@ -446,6 +449,38 @@ class MainActivity : ComponentActivity() {
     private fun phonePermission(action: String) {
         try {
             when (action) {
+                "api_on", "api_off", "accessibility_on", "accessibility_off", "screenshot_on", "screenshot_off" -> {
+                    engine.phone.setMode(action.substringBefore('_'), action.endsWith("_on"))
+                    phoneRevision++
+                }
+                "calendar_access" -> phonePermissions.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                "contacts_access" -> phonePermissions.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+                "media_access" -> phonePermissions.launch(when {
+                    Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED, Manifest.permission.READ_MEDIA_AUDIO)
+                    Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_AUDIO)
+                    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                })
+                "call_access" -> phonePermissions.launch(arrayOf(Manifest.permission.CALL_PHONE))
+                "sms_access" -> phonePermissions.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CALL_LOG))
+                "bluetooth_access" -> if (Build.VERSION.SDK_INT >= 31) phonePermissions.launch(arrayOf(
+                    Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                "health_access" -> {
+                    val status = androidx.health.connect.client.HealthConnectClient.getSdkStatus(this)
+                    if (status == androidx.health.connect.client.HealthConnectClient.SDK_AVAILABLE) healthPermissions.launch(PhoneHealth.permissions)
+                    else Toast.makeText(this, "请先安装或更新 Health Connect。", Toast.LENGTH_LONG).show()
+                }
+                "location_access" -> {
+                    engine.phone.setAllowed("location", true)
+                    phonePermissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
+                "exact_alarms" -> if (Build.VERSION.SDK_INT >= 31) startActivity(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                "notification_access" -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                "usage_access" -> startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                "dnd_access" -> startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                "write_settings" -> startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
                 "accessibility" -> {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     accessibilityHandled = true

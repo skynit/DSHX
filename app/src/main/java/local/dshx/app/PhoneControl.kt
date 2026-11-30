@@ -22,6 +22,7 @@ class PhoneControl(context: Context) {
     private val settings = this.context.getSharedPreferences("phone", Context.MODE_PRIVATE)
     internal val device = PhoneDevice.get(this.context)
     private val androidActions = AndroidActions(this.context, device)
+    private val api = PhoneApi(this.context, device, androidActions)
     internal val window = PhoneWindow(this.context) { setEnabled(false) }
 
     fun finish(session: String) { main.post { window.finish(session); PhoneService.current?.clear(session) } }
@@ -30,6 +31,19 @@ class PhoneControl(context: Context) {
 
     /** 检查系统授权，不把服务尚在连接误判为未授权，也不把其他应用的授权算作本应用。 */
     fun accessibilityEnabled(): Boolean = AccessibilityRecovery.enabled(context)
+
+    internal fun modeEnabled(mode: String): Boolean = mode in modes && settings.getBoolean("mode_$mode", true)
+
+    internal fun setMode(mode: String, enabled: Boolean) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        require(mode in modes)
+        settings.edit().putBoolean("mode_$mode", enabled).apply()
+        if (!enabled) {
+            pending.get()?.takeIf { it.mode == mode }?.finish(failure("mode_disabled", "当前手机操作模式已关闭"))
+            if (mode == "api") stopRecording()
+            if (mode != "api") PhoneService.current?.clear()
+        }
+    }
 
     /** 回到应用时恢复默认允许；小窗中的停止仍会立即取消操作，系统授权另行检查。 */
     fun resume() {
@@ -42,6 +56,7 @@ class PhoneControl(context: Context) {
         check(Looper.myLooper() == Looper.getMainLooper()) { "手机开关必须在主线程修改" }
         settings.edit().putBoolean("enabled", value).apply()
         if (!value) {
+            stopRecording()
             PhoneService.current?.stopApps()
             PhoneWindow.current?.close()
             pending.get()?.let { call ->
@@ -58,20 +73,36 @@ class PhoneControl(context: Context) {
         val online = PhoneService.current != null
         val locked = locked()
         val interactive = interactive()
+        val available = enabled && !locked && interactive
+        val modeStatus = JSONObject()
+            .put("api", modeState("api", available))
+            .put("accessibility", modeState("accessibility", available && online))
+            .put("screenshot", modeState("screenshot", available && online && Build.VERSION.SDK_INT >= 28))
         return success().put("enabled", enabled).put("accessibility", online).put("accessibilityEnabled", accessibilityEnabled())
-            .put("deviceReady", enabled && !locked && interactive)
-            .put("ready", enabled && online && !locked && interactive).put("locked", locked).put("interactive", interactive)
+            .put("modes", modeStatus).put("deviceReady", available && modeEnabled("api"))
+            .put("ready", available && online && modeEnabled("accessibility")).put("locked", locked).put("interactive", interactive)
             .put("screenshotSupported", Build.VERSION.SDK_INT >= 30)
-            .put("screenshotReady", enabled && online && !locked && interactive && Build.VERSION.SDK_INT >= 30)
+            .put("systemScreenshotSupported", Build.VERSION.SDK_INT >= 28)
+            .put("screenshotReady", available && online && modeEnabled("screenshot") && Build.VERSION.SDK_INT >= 30)
             .put("coordinateSupported", Build.VERSION.SDK_INT >= 30).put("snapshotLifetimeMs", SNAPSHOT_LIFETIME)
             .put("timeoutMs", TIMEOUT).put("askTimeoutMs", ASK_TIMEOUT).put("capabilities", device.status())
     }
+
+    private fun modeState(mode: String, ready: Boolean) =
+        JSONObject().put("enabled", modeEnabled(mode)).put("ready", modeEnabled(mode) && ready)
 
     fun allowed(name: String): Boolean = device.allowed(name)
     fun setAllowed(name: String, value: Boolean) {
         check(Looper.myLooper() == Looper.getMainLooper())
         device.setAllowed(name, value)
-        if (!value) pending.get()?.takeIf { it.capability == name }?.let { it.finish(failure("capability_disabled", "设备能力已关闭")) }
+        if (!value) {
+            if (name == "files") stopRecording()
+            pending.get()?.takeIf { it.capability == name }?.finish(failure("capability_disabled", "设备能力已关闭"))
+        }
+    }
+
+    private fun stopRecording() {
+        if (PhoneRecording.active != null) context.stopService(Intent(context, PhoneRecording::class.java))
     }
 
     fun revokeDirectory() {
@@ -104,6 +135,8 @@ class PhoneControl(context: Context) {
                 return failure("invalid_args", "组件树参数无效")
         } else if (method in AndroidActions.methods) {
             try { androidActions.validate(method, args) } catch (error: Exception) { return errorResult(error) }
+        } else if (method in PhoneApi.methods) {
+            try { api.validate(method, args) } catch (error: Exception) { return errorResult(error) }
         } else if (method in PhoneDevice.methods) {
             try { device.validate(method, args) } catch (error: Exception) { return errorResult(error) }
         } else if (args.keys().asSequence().any { it !in fields && it !in optionalFields(method) } || fields.any {
@@ -117,10 +150,17 @@ class PhoneControl(context: Context) {
             return failure("invalid_args", "操作参数缺失、类型错误或包含多余字段")
         }
         if (method == "status") return status()
+        val mode = when (method) {
+            in screenshotMethods -> "screenshot"
+            "key" -> if (args.optString("name") == "system_screenshot") "screenshot" else "accessibility"
+            in screenMethods -> "accessibility"
+            else -> "api"
+        }
+        if (!modeEnabled(mode)) return failure("mode_disabled", "当前手机操作模式已关闭")
         if (Looper.myLooper() == Looper.getMainLooper()) return failure("wrong_thread", "手机操作必须从后台线程调用")
         // 复制参数，避免调用方在排队期间更改待执行内容。
         val input = JSONObject(args.toString())
-        val call = Call(valid, method in screenMethods, method == "open", if (method == "ask") ASK_TIMEOUT else TIMEOUT,
+        val call = Call(valid, mode, method in screenMethods, method == "open", if (method == "ask") ASK_TIMEOUT else TIMEOUT,
             method == "key" && input.optString("name") == "lock", PhoneDevice.capability(method, input), method in setOf("export", "export_session_file"))
         if (!pending.compareAndSet(null, call)) return failure("busy", "已有手机请求正在处理")
         val work = Runnable {
@@ -148,6 +188,10 @@ class PhoneControl(context: Context) {
                             "recents" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS
                             "notifications" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
                             "quicksettings" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+                            "power" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+                            "split_screen" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+                            "system_screenshot" -> if (Build.VERSION.SDK_INT >= 28) android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT
+                                else throw PhoneFailure("unsupported", "系统截图动作需要 Android 9 或更新版本")
                             "lock" -> if (Build.VERSION.SDK_INT >= 28) android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
                                 else throw PhoneFailure("unsupported", "系统锁屏动作需要 Android 9 或更新版本")
                             else -> throw PhoneFailure("invalid_args", "不支持的系统按键")
@@ -159,6 +203,17 @@ class PhoneControl(context: Context) {
                     }
                     "screenshot" -> service!!.screenshot(session, valid, check, dispatch) { call.finish(it) }
                     "tap", "swipe" -> service!!.gesture(method, input, session, check, dispatch) { call.finish(it) }
+                    in PhoneApi.methods -> {
+                        val run = {
+                            try {
+                                val result = api.execute(method, input, session, check, dispatch)
+                                if (result.optBoolean("handoff")) main.post { window.handOff(session) }
+                                call.finish(result)
+                            } catch (error: Exception) { call.finish(errorResult(error)) }
+                        }
+                        if (api.background(input)) kotlin.concurrent.thread(name = "phone-api", isDaemon = true) { run() }
+                        else run()
+                    }
                     else -> if (method in AndroidActions.methods) {
                         val result = androidActions.execute(method, input, check, dispatch)
                         if (method != "next_alarm") window.handOff(session)
@@ -176,7 +231,7 @@ class PhoneControl(context: Context) {
             try {
                 checkCall(call)
                 PhoneService.current?.stopApps()
-                if (method in AndroidActions.methods || method in setOf("ask", "export_session_file")) work.run()
+                if (method in AndroidActions.methods || method in PhoneApi.methods || method in setOf("ask", "export_session_file")) work.run()
                 else window.show(session, method, valid) {
                     if (method == "observe" || method == "screenshot") window.uncover { work.run() }
                     else work.run()
@@ -226,6 +281,7 @@ class PhoneControl(context: Context) {
         require(method == "observe" || method == "click")
         val service = PhoneService.current ?: throw PhoneFailure("accessibility_offline", "无障碍服务未连接")
         val guard = {
+            if (!modeEnabled("accessibility")) throw PhoneFailure("mode_disabled", "无障碍操作模式已关闭")
             if (!valid()) throw PhoneFailure("cancelled", "微应用执行已取消")
             if (pending.get() != null || !service.available(owner)) throw PhoneFailure("busy", "聊天手机任务优先")
             if (service !== PhoneService.current) throw PhoneFailure("accessibility_offline", "无障碍服务已更换")
@@ -247,6 +303,7 @@ class PhoneControl(context: Context) {
             throw PhoneFailure("cancelled", "手机请求已取消；实际界面结果需重新观察")
         }
         if (!enabled()) throw PhoneFailure("disabled", "手机操作开关未开启")
+        if (!modeEnabled(call.mode)) throw PhoneFailure("mode_disabled", "当前手机操作模式已关闭")
         if (call.needsService && call.connection == null) throw PhoneFailure("accessibility_offline", "无障碍服务未连接")
         if ((call.needsService || call.opensApp) && call.connection !== PhoneService.connection) {
             throw PhoneFailure("accessibility_offline", "无障碍服务连接已变化，请重新观察")
@@ -301,7 +358,7 @@ class PhoneControl(context: Context) {
         return success().put("accepted", true).put("package", name)
     }
 
-    private class Call(val valid: () -> Boolean, val needsService: Boolean, val opensApp: Boolean, timeout: Long, val locking: Boolean, val capability: String?, val exporting: Boolean) {
+    private class Call(val valid: () -> Boolean, val mode: String, val needsService: Boolean, val opensApp: Boolean, timeout: Long, val locking: Boolean, val capability: String?, val exporting: Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
         val done = CountDownLatch(1)
         val result = AtomicReference<JSONObject?>()
@@ -325,8 +382,10 @@ class PhoneControl(context: Context) {
         private const val ASK_TIMEOUT = 60_000L
         private val main = Handler(Looper.getMainLooper())
         private val pending = AtomicReference<Call?>()
+        internal val modes = setOf("api", "accessibility", "screenshot")
+        private val screenshotMethods = setOf("screenshot", "tap", "swipe")
         private val screenMethods = setOf("observe", "click", "input", "scroll", "back", "home", "key", "screenshot", "tap", "swipe")
-        private val methods = setOf("status", "apps", "open") + screenMethods + PhoneDevice.methods + AndroidActions.methods
+        private val methods = setOf("status", "apps", "open") + screenMethods + PhoneDevice.methods + AndroidActions.methods + PhoneApi.methods
         fun success() = PhoneReply.success()
         fun failure(code: String, message: String) = PhoneReply.failure(code, message)
         fun actionResult(accepted: Boolean) = PhoneReply.actionResult(accepted)

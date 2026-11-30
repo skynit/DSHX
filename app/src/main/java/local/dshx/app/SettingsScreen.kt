@@ -772,8 +772,51 @@ private fun PhoneSettings(phone: PhoneControl, revision: Int, permission: (Strin
     val recovery = (LocalContext.current.applicationContext as DshApp).accessibility
     val accessibility by recovery.state.collectAsState()
     val capabilities = status.getJSONObject("capabilities")
+    val modes = status.getJSONObject("modes")
     Note("按需要开启系统权限。未授权项会说明影响，不要求一次全部开启。")
-    Section("屏幕操作")
+    Section("手机控制模式")
+    Panel(padding = 0) {
+        listOf(
+            Triple("api", "Android API", "调用系统服务和应用公开入口"),
+            Triple("accessibility", "无障碍", "读取控件，执行点击、输入和滚动"),
+            Triple("screenshot", "截图", when {
+                status.optBoolean("screenshotSupported") -> "截图与坐标操作，需要系统无障碍服务"
+                status.optBoolean("systemScreenshotSupported") -> "仅支持系统截图按键"
+                else -> "当前 Android 版本不支持"
+            }),
+        ).forEachIndexed { index, (mode, label, detail) ->
+            if (index > 0) Divider()
+            SettingsSwitch(label, detail, modes.getJSONObject(mode).optBoolean("enabled"),
+                enabled = mode != "screenshot" || status.optBoolean("systemScreenshotSupported")) {
+                permission("${mode}_${if (it) "on" else "off"}")
+            }
+        }
+    }
+    Section("Android API 权限")
+    Panel(padding = 0) {
+        SettingsFold("系统授权", "日历、联系人、设备与通知") {
+            val entries = buildList {
+                add("日历" to "calendar_access")
+                add("联系人" to "contacts_access")
+                if (Build.VERSION.SDK_INT >= 29) add("媒体库" to "media_access")
+                add("拨打电话" to "call_access")
+                add("短信与通话记录" to "sms_access")
+                if (Build.VERSION.SDK_INT >= 31) add("附近设备" to "bluetooth_access")
+                if (Build.VERSION.SDK_INT >= 31) add("闹钟和提醒" to "exact_alarms")
+                if (Build.VERSION.SDK_INT >= 28) add("健康数据" to "health_access")
+                add("位置" to "location_access")
+                add("通知访问" to "notification_access")
+                add("使用情况访问" to "usage_access")
+                add("勿扰权限" to "dnd_access")
+                add("修改系统设置" to "write_settings")
+            }
+            entries.forEachIndexed { index, (label, action) ->
+                if (index > 0) Divider()
+                SettingsRow(label, "") { Action("管理", { permission(action) }) }
+            }
+        }
+    }
+    Section("屏幕操作权限")
     Panel(padding = 0) {
         SettingsRow("无障碍服务", when {
             accessibility.connected -> "已连接"

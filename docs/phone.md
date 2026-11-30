@@ -13,7 +13,7 @@
 ## 使用入口
 
 1. 先启动 dsh 并配置能正常对话的模型。
-2. 在“设置 → 手机操作与权限”打开系统无障碍设置，按需授予 DSHX 对应能力；悬浮提示和通知使用各自系统授权。
+2. 在“设置 → 手机操作与权限”按需开启 Android API、无障碍和截图。日历、联系人、通知等权限通过该页进入系统授权。
 3. 在聊天中明确提出目标。需要观察或操作界面时，模型必须使用当前有效快照；看到系统动作回执后仍应核对真实界面结果。
 4. 操作小窗提供立即停止入口。当前总开关及返回应用后的恢复规则见下方“开关与系统授权”，不要按旧版本的默认关闭行为判断。
 
@@ -30,6 +30,7 @@
 | [`PhoneFiles.kt`](../app/src/main/java/local/dshx/app/PhoneFiles.kt) | `PhoneDevice` 使用的文件交接对象，区分应用工作区与系统选择器授权目录；处理限量文本读取、导出和文件分享 |
 | [`PhoneWindow.kt`](../app/src/main/java/local/dshx/app/PhoneWindow.kt) | `PhoneControl` 创建的任务状态，提供通知栏停止入口，并在通知不可用时保留操作小窗 |
 | [`AndroidActions.kt`](../app/src/main/java/local/dshx/app/AndroidActions.kt) | 原生工具调用的固定 Android 请求与参数检查，走系统或接收应用的标准入口 |
+| [`PhoneApi.kt`](../app/src/main/java/local/dshx/app/PhoneApi.kt) | Android API 操作目录，由手机控制入口创建，校验动作和参数，再调用对应系统服务或交互界面 |
 | [`PhoneWindowActivity.kt`](../app/src/main/java/local/dshx/app/PhoneWindowActivity.kt) | Android 创建的独立操作页面，在支持时进入系统画中画，显示操作提示；画中画是系统把现有页面缩小显示的能力，不是另一块虚拟屏幕 |
 | [`phone_service.xml`](../app/src/main/res/xml/phone_service.xml) · [`phone_files.xml`](../app/src/main/res/xml/phone_files.xml) | 分别配置无障碍服务能力和系统文件分享允许交接的路径 |
 
@@ -44,6 +45,7 @@
 | 类别 | 工具 |
 |---|---|
 | 状态与应用 | `phone_status`、`phone_apps`、`phone_open`、`phone_device` |
+| Android API 操作目录 | `phone_api_catalog`、`phone_api` |
 | 界面节点 | `phone_observe`、`phone_click`、`phone_input`、`phone_scroll` |
 | 系统动作与视觉后备 | `phone_back`、`phone_home`、`phone_key`、`phone_screenshot`、`phone_tap`、`phone_swipe` |
 | 文件与剪贴板 | `phone_clipboard`、`phone_read_file`、`phone_export` |
@@ -51,6 +53,18 @@
 | 位置与硬件 | `phone_location`、`phone_sensors`、`phone_sensor`、`phone_torch` |
 
 ## 无需模拟点击的 Android 操作
+
+三种模式各有一个开关，设置后会保留。`phone_status.modes` 对每种模式分别返回 `enabled` 和 `ready`。
+
+| 模式 | 执行工具 | 系统条件 |
+|---|---|---|
+| Android API | `phone_api_catalog`、`phone_api`、已有闹钟和设备工具 | 各操作使用相应系统权限或接收应用 |
+| 无障碍 | 组件树、节点动作、返回、主页及全局按键 | 用户开启系统无障碍服务 |
+| 截图 | `phone_screenshot`、`phone_tap`、`phone_swipe`、`phone_key` 的系统截图动作 | 读取画面和坐标操作需要 Android 11 起的系统无障碍服务。系统截图按键从 Android 9 起可用 |
+
+调用 `phone_api_catalog` 可获取当前支持的名字、参数和最低系统版本。每次只调用一个固定操作。例如读取系统音量使用 `phone_api` 并传入 `{"operation":"audio_state"}`。查联系人可传入 `{"operation":"contacts_query","arguments":{"query":"张三","by":"name"}}`。
+
+工具收到 `awaiting_user` 时，应等待用户完成系统交互。带 `requestId` 的请求从同一会话调用 `interaction_result` 查询，参数为 `{"id":"请求编号"}`。直接操作返回系统实际状态或写入结果。第三方应用收到请求时，`submitted` 只表示 Android 已受理。
 
 Android 的 Intent 是 DSHX 交给系统分派的请求。系统查找支持该请求的应用，再把时分、号码、地址等参数交给它处理。下表的工具已接入手机桥。接收应用必须安装并支持相应请求。
 
@@ -67,7 +81,54 @@ Android 的 Intent 是 DSHX 交给系统分派的请求。系统查找支持该�
 | 导出当前会话 | `phone_export_session` | 在「设置 → 手机操作与权限 → 手机文件」开启文件操作后，把会话和附件打成不超过 16 MiB 的 ZIP。Android 10 及以上写入 Download，较旧系统使用已授权目录 |
 | 已有设备能力 | `phone_open`、`phone_open_url`、`phone_device`、`phone_notify`、`phone_toast`、`phone_vibrate`、`phone_share`、`phone_clipboard`、`phone_location`、`phone_sensors`、`phone_sensor`、`phone_torch` | 按各自的系统权限和硬件能力执行 |
 
-普通单次闹钟只在目标日期正好对应设备当地时间下一次出现该时分时提交。其他日期返回 `date_requires_clock_ui`，由助手打开时钟的指定日期界面。荣耀时钟保存单次闹钟前，手机桥核对滚轮实际选中的值、响铃倒计时和单次状态。保存之后以同一条记录的日期、时间和开关分别报告核验结果。
+普通单次闹钟只在目标日期正好对应设备当地时间下一次出现该时分时提交。其他日期可调用 `reminder_write` 在 DSHX 建立指定日期闹钟。如果用户指明荣耀时钟，助手打开时钟的指定日期界面。荣耀时钟保存单次闹钟前，手机桥核对滚轮实际选中的值、响铃倒计时和单次状态。保存之后以同一条记录的日期、时间和开关分别报告核验结果。
+
+### 42 项接入对照
+
+| 编号 | 能力 | 工具或当前范围 |
+|---|---|---|
+| 01 | 闹钟铃声和振动 | `phone_set_alarm` 支持默认铃声、静音和振动，其他铃声从时钟界面选。 |
+| 02 | 停止闹钟或跳过下一次 | `dismiss_alarm`，依赖时钟处理所选范围。 |
+| 03 | 稍后再响 | `snooze_alarm`，可传入分钟数。 |
+| 04 | 清除到期倒计时 | `dismiss_timer`，由时钟应用处理。 |
+| 05 | 自管闹钟、提醒、倒计时和秒表 | `reminders`、`reminder_write`、`stopwatch`，需要系统闹钟和通知授权。 |
+| 06 | 日程查询和冲突检查 | `calendars`、`calendar_query`，按时间范围查日程，可同时按标题筛选。 |
+| 07 | 日历写入 | `calendar_write`，创建支持重复规则和提醒，可修改或删除已有事件。 |
+| 08 | 联系人选择与查询 | `pick_content`、`contacts_query`、`contact_numbers`。 |
+| 09 | 编辑、删除和导入导出名片 | `view_contact`、`contact_delete`、`contact_export`、`file_open` 的 `vcard` 模式。导入由联系人应用确认。 |
+| 10 | 直接拨号 | `call_number`，需要拨号授权。 |
+| 11 | 短信、通话记录和来电筛选 | `send_sms`、`sms_query`、`call_history`、`call_screening`。来电筛选以 Android 允许的来电范围为准。 |
+| 12 | 群发前确认和多文件分享 | `share_files` 支持邮件收件人、抄送、密送和附件，由接收应用处理。 |
+| 13 | 路线导航 | `navigation` 通过 Google Maps 路线链接交接起点、终点及出行方式。 |
+| 14 | 音量及响铃状态 | `audio_state`、`set_volume`、`set_ringer`。 |
+| 15 | 勿扰 | `do_not_disturb` 读取和调整系统状态，`dnd_rule` 管理 DSHX 的独立规则。 |
+| 16 | 显示设置 | `display_setting` 可读写亮度、息屏时间、自动亮度和自动旋转。 |
+| 17 | 墙纸与默认铃声 | `file_open` 的 `wallpaper` 模式、`ringtone_picker`，由用户确认。 |
+| 18 | 系统设置页 | `settings_page`，参数列表以操作目录为准。 |
+| 19 | Wi-Fi 状态与添加网络 | `wifi_connection`、`wifi_add`、`network_panel`。指定网络的连接由系统界面完成。 |
+| 20 | 蓝牙发现与配对 | `bluetooth_scan` 扫描低功耗蓝牙，`bluetooth_devices` 列已配对设备，`bluetooth_pair` 发起配对。配件专属连接协议需单独接入。 |
+| 21 | DSHX 自管 VPN | `vpn_profile` 接入 Android 的 IKEv2 协议，配置读取工作区 JSON，包含服务器、身份和 Base64 编码的预共享密钥。首次由系统确认，Android 13 起可查询连接状态。 |
+| 22 | 应用使用时长 | `usage_stats`，需要系统使用情况授权。 |
+| 23 | 应用内页 | `app_link` 支持 HTTPS 和商店详情，`search_app` 走应用声明的搜索入口。 |
+| 24 | 安装与卸载 | `file_open` 的 `install` 模式、`app_uninstall`，由系统确认。 |
+| 25 | 桌面快捷方式 | `pin_shortcut` 可固定 DSHX 主入口，按会话或固定任务跳转待接入。 |
+| 26 | 读通知、打开、清除和稍后显示 | `notifications`、`notification_action`。 |
+| 27 | 通知按钮及回复 | `notification_action`，由原应用提供动作。 |
+| 28 | 媒体播放状态及控制 | `media_playback`，支持的控制随播放器变化。 |
+| 29 | 文件选择、打开、另存和打印 | `pick_content`、`file_open`、`save_as`、`print_file`。打印支持工作区 PDF 整份交给系统。 |
+| 30 | 授权目录文件管理 | `directory`，操作依赖文件提供方支持。 |
+| 31 | 查询、导入、发布和回收媒体 | `pick_content`、`media_query`、`media_import`、`media_publish`、`media_trash`，受系统可见范围限制。 |
+| 32 | 拍照、录像和录音 | `capture_content`，由相机或录音应用返回结果。 |
+| 33 | 条码和文档采集 | `barcode_read` 从选图识别。文档拍照用 `capture_content` 的 `document` 生成单页 PDF。 |
+| 34 | 全屏和单应用录制 | `screen_record`，需要 Android 14 起的系统确认，最多录制 120 秒，输出无声 MP4。应用窗口由用户选择。 |
+| 35 | 连续定位与到达提醒 | `location_tracking` 限时记录、返回到达时间并发通知。启用 `background` 时从前台启动带停止按钮的持续通知，离开页面后继续采集。 |
+| 36 | 健康记录 | `health_records` 通过 Health Connect 读取步数、锻炼、睡眠和心率。 |
+| 37 | NFC 与 USB | `nfc_tag` 读写 NDEF 格式的标签，`usb_probe` 获得授权后打开设备、读取接口。配件数据协议需单独接入。 |
+| 38 | 无障碍全局动作 | `phone_key` 支持电源菜单、分屏和系统截图等。 |
+| 39 | 厂商闹钟和倒计时 | `open_vendor_clock` 打开系统时钟，已有荣耀指定日期保存核验。完整列表、修改和删除仍依赖厂商界面适配。 |
+| 40 | 微信和钉钉 | 系统跳转、通知回复及通用无障碍可用，消息搜索和发送尚无专项适配。 |
+| 41 | 飞行模式、移动数据及热点 | `settings_page`、`network_panel` 交接系统设置。由用户操作开关。 |
+| 42 | 企业设备管理 | `device_management`、`managed_device_action` 支持已受管设备的锁定、重启和应用停用，其他企业策略待接入。 |
 
 **先观察再操作。** `phone_observe` 返回窗口关联的快照编号 `snapshot` 和节点编号 `node`。工具返回 `row` 时，同一编号下的节点属于同一个可访问列表项。动作被覆盖或禁用时可能包含 `actionBlocked`。点击、输入和滚动必须引用有效观察。带 `after: true` 时，操作接受后等待界面短暂稳定，再在 `observation` 返回新的组件树或观察失败回执。输入替换控件文字，保存前仍需要确认应用实际采用了该值。
 

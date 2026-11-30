@@ -26,11 +26,69 @@ class ChatQuicInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
-        val result = runCatching { verify() }
+        val result = runCatching {
+            if (options.getString("phoneApi") == "true") verifyPhoneApi() else verify()
+        }
         val report = Bundle().apply {
             putString("stream", result.fold({ "\n$it\n" }, { "\n${it.stackTraceToString()}\n" }))
         }
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, report)
+    }
+
+    private fun verifyPhoneApi(): String {
+        val phone = PhoneControl(targetContext)
+        val token = "phone-api-smoke-test"
+        val policy = ToolPolicy().apply { begin(token) }
+        PolicyBridge(policy, token, phone::execute, phone::finish, lost = {}).use { bridge ->
+            bridge.start()
+            java.net.Socket("127.0.0.1", bridge.port).use { socket ->
+                socket.soTimeout = 12_000
+                val input = socket.getInputStream().bufferedReader()
+                val output = socket.getOutputStream().bufferedWriter()
+                fun send(request: org.json.JSONObject): org.json.JSONObject {
+                    output.write(request.toString())
+                    output.newLine()
+                    output.flush()
+                    var reply: org.json.JSONObject
+                    do { reply = org.json.JSONObject(input.readLine()) } while (reply.optLong("id", -1) != request.optLong("id", 0))
+                    check(reply.optBoolean("ok")) { reply.toString() }
+                    return reply
+                }
+                send(org.json.JSONObject().put("version", 1).put("instance", token).put("token", bridge.token))
+                var id = 0
+                val session = "phone-api-smoke"
+                fun request(method: String) = org.json.JSONObject().put("id", ++id).put("method", method).put("session", session)
+                send(request("register").put("title", "手机 API 验收"))
+                fun call(action: String, args: org.json.JSONObject = org.json.JSONObject()) =
+                    send(request("phone").put("action", action).put("args", args)).getJSONObject("result").also {
+                        check(it.optBoolean("ok")) { it.toString() }
+                        check(it.getString("execution_state") == "completed")
+                    }
+                fun api(operation: String, args: org.json.JSONObject = org.json.JSONObject()) =
+                    call("api", org.json.JSONObject().put("operation", operation).put("arguments", args))
+                val catalog = call("api_catalog").getJSONArray("operations")
+                check((0 until catalog.length()).any { catalog.getJSONObject(it).getString("name") == "screen_record" })
+                val alarmVolume = api("audio_state").getJSONObject("volumes").getJSONObject("alarm")
+                check(alarmVolume.getInt("value") in 0..alarmVolume.getInt("max"))
+                val time = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + 3 * 86400000L)
+                fun alarm(action: String, at: java.time.Instant) = org.json.JSONObject().put("action", action)
+                    .put("kind", "alarm").put("at", at.toString()).put("label", "DSHX 模拟器验收")
+                val created = api("reminder_write", alarm("create", time))
+                val alarmId = created.getString("id")
+                try {
+                    check(created.getLong("triggerAtMs") == time.toEpochMilli())
+                    val updated = time.plusSeconds(60)
+                    check(api("reminder_write", alarm("update", updated).put("id", alarmId))
+                        .getLong("triggerAtMs") == updated.toEpochMilli())
+                } finally {
+                    check(api("reminder_write", org.json.JSONObject().put("action", "cancel").put("id", alarmId))
+                        .getString("result") == "cancelled")
+                }
+                val remaining = api("reminders").getJSONArray("items")
+                check((0 until remaining.length()).none { remaining.getJSONObject(it).getString("id") == alarmId })
+                return "手机 API 验收通过。原生目录 ${catalog.length()} 项，系统音量可读，指定日期闹钟创建、改期和取消成功。"
+            }
+        }
     }
 
     private fun verify(): String {

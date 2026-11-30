@@ -97,6 +97,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
     private fun stopTorch() { torch?.let { runCatching { context.getSystemService(CameraManager::class.java).setTorchMode(it, false) } }; torch = null }
 
     fun permission(name: String): Boolean = context.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+    internal fun inForeground(): Boolean = activity.get()?.hasWindowFocus() == true
 
     fun status(): JSONObject = JSONObject().apply {
         for (name in permissions) put(name, allowed(name))
@@ -247,6 +248,14 @@ internal class PhoneDevice private constructor(private val context: Context) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (intent.resolveActivity(context.packageManager) == null) throw PhoneFailure("unsupported", "没有可处理此请求的应用")
         check(); dispatch(); host.startActivity(intent)
+    }
+
+    internal fun launchFromWorker(intent: Intent, check: () -> Unit, dispatch: () -> Unit) {
+        val task = java.util.concurrent.FutureTask { launch(intent, check, dispatch) }
+        if (!main.post(task)) throw PhoneFailure("unavailable", "无法打开 Android 页面")
+        try { task.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+        catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
+        finally { task.cancel(false) }
     }
 
     private fun shareFile(uri: android.net.Uri, mime: String, check: () -> Unit, dispatch: () -> Unit): JSONObject {
