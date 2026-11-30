@@ -2402,21 +2402,26 @@ test('phone bridge screenshot rejects malformed or oversized base64 before savin
   assert.equal(saves, 0);
 });
 
-test('phone bridge real plugin registers all 28 tools with validated schemas and native content rendering', async () => {
+test('phone bridge real plugin registers screen, native Android and export tools with validated schemas', async () => {
   const { Context } = await load('@deepseek-ai/cordis');
   const { default: SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt');
   const { default: Tools } = await load('@deepseek-ai/dsh-tools');
   const Phone = await import(pathToFileURL(join(core, 'phone.mjs')));
   const ctx = new Context();
   const parameters = {
-    phone_status: [], phone_apps: ['query', 'userOnly'], phone_open: ['package'], phone_observe: [],
-    phone_click: ['snapshot', 'node'], phone_input: ['snapshot', 'node', 'text'],
-    phone_scroll: ['snapshot', 'node', 'direction'], phone_back: [], phone_home: [], phone_screenshot: [],
+    phone_status: [], phone_apps: ['query', 'userOnly'], phone_open: ['package'], phone_observe: ['tree'],
+    phone_click: ['snapshot', 'node', 'after', 'alarmDate', 'alarmHour', 'alarmMinute'], phone_input: ['snapshot', 'node', 'text', 'after'],
+    phone_scroll: ['snapshot', 'node', 'direction', 'after'], phone_back: [], phone_home: [], phone_screenshot: [],
     phone_device: [], phone_key: ['name'], phone_tap: ['screenshot', 'x', 'y'], phone_swipe: ['screenshot', 'x', 'y', 'endX', 'endY', 'ms'],
     phone_clipboard: ['mode', 'text'], phone_read_file: ['path'], phone_export: ['path', 'name'],
     phone_notify: ['title', 'text'], phone_toast: ['text'], phone_ask: ['question', 'options'], phone_vibrate: ['ms'],
     phone_share: ['text', 'path'], phone_open_url: ['url'], phone_overlay: ['text'], phone_location: ['fresh'],
-    phone_sensors: [], phone_sensor: ['name'], phone_torch: ['on']
+    phone_sensors: [], phone_sensor: ['name'], phone_torch: ['on'],
+    phone_set_alarm: ['hour', 'minute', 'date', 'days', 'label'], phone_set_timer: ['seconds', 'label'],
+    phone_show_alarms: [], phone_show_timers: [], phone_next_alarm: [],
+    phone_calendar_event: ['title', 'start', 'end', 'location', 'description'],
+    phone_dial: ['number'], phone_sms_draft: ['number', 'body'], phone_email_draft: ['address', 'subject', 'body'],
+    phone_add_contact: ['name', 'number'], phone_map: ['query'], phone_settings: ['page'], phone_export_session: [],
   };
   try {
     await ctx.plugin(SystemPrompt);
@@ -2442,14 +2447,18 @@ test('phone bridge real plugin registers all 28 tools with validated schemas and
       assert.deepEqual(tool.output.render({}, { accepted: true }), [{ type: 'text', text: '{"accepted":true}' }]);
       if (required.length) await assert.rejects(tool.execute({}, {}), { code: 'INVALID_ARGS' });
     }
-    assert.equal(Object.keys(parameters).length, 28);
+    assert.equal(Object.keys(parameters).length, 41);
     for (const [name, args] of [
       ['phone_tap', { screenshot: 's', x: 1.5, y: 0 }],
       ['phone_torch', { on: 'true' }],
       ['phone_ask', { question: 'q', options: [false] }],
       ['phone_location', { fresh: 'true' }],
       ['phone_key', { name: 'unknown' }],
+      ['phone_set_alarm', { hour: 8, minute: 30, days: ['monday'] }],
+      ['phone_set_timer', { seconds: 2.5 }],
+      ['phone_settings', { page: 'arbitrary-intent' }],
     ]) await assert.rejects(ctx.tools.get(name).execute(args, {}), { code: 'INVALID_ARGS' });
+    await assert.rejects(ctx.tools.get('phone_export_session').execute({ session: 'another-session' }, {}), /需要当前原生会话/);
     const scroll = ctx.tools.get('phone_scroll');
     assert.deepEqual(scroll.parameters.properties.direction.enum, ['forward', 'backward']);
     await assert.rejects(scroll.execute({ snapshot: 'snapshot-1', node: 'node-1', direction: 'left' }, {}), { code: 'INVALID_ARGS' });
@@ -2466,6 +2475,71 @@ test('phone bridge real plugin registers all 28 tools with validated schemas and
     assert.match(ctx.tools.get('phone_observe').description, /首选/);
     assert.match(ctx.tools.get('phone_screenshot').description, /低优先级视觉后备/);
   } finally { await ctx.fiber.dispose(); }
+});
+
+test('phone bridge stops repeated scrolling even when Android accepts every gesture', async () => {
+  let dispatched = 0;
+  const host = { phone: async () => {
+    dispatched++;
+    return { ok: true, accepted: true, observation: {
+      ok: true, package: 'clock', window: 1, nodes: [{ text: '15:00' }, { text: `${dispatched} 分钟后响铃` }],
+    } };
+  }};
+  const exec = { agent: { session: { id: 'clock' } } };
+  const scroll = () => callPhone({}, host, 'scroll', { after: true }, exec);
+  assert.equal((await scroll()).progress, undefined);
+  assert.equal((await scroll()).progress, undefined);
+  assert.equal((await scroll()).progress, 'stopped');
+  assert.equal((await scroll()).code, 'phone_stopped');
+  assert.equal(dispatched, 3);
+});
+
+test('phone bridge blocks replay of an uncertain timer while allowing a distinct request', async () => {
+  const dispatches = [];
+  const host = { phone: async (action, args) => {
+    dispatches.push([action, args.seconds]);
+    return args.seconds === 120 ? { ok: false, execution_state: 'unknown' } : { ok: true, accepted: true };
+  }};
+  const exec = { agent: { session: { id: 'clock-uncertain' } } };
+  const set = seconds => callPhone({}, host, 'set_timer', { seconds }, exec);
+  assert.equal((await set(120)).execution_state, 'unknown');
+  assert.equal((await set(120)).code, 'previous_submission');
+  assert.equal((await set(60)).accepted, true);
+  assert.deepEqual(dispatches, [['set_timer', 120], ['set_timer', 60]]);
+});
+
+test('phone bridge archives the executing session before handing it to Android Downloads', async () => {
+  const { SESSION_LOG_FILENAME } = await load('@deepseek-ai/dsh-session-log-export');
+  const { unzipSync, strFromU8 } = await load('fflate');
+  const id = 'executing-export-session';
+  const header = { type: 'session', version: 1, id, createdAt: 1, cwd: workspace, isSeeded: false };
+  const clock = { seq: 1, type: 'tool/result', data: { message: { content: [{ type: 'text', text: '测试会话' }] } } };
+  const services = {
+    sessionQuery: { traceSession: async session => { assert.equal(session, id); return { descendants: [] }; } },
+    sessionPersistence: { open: async (session, access) => {
+      assert.equal(session, id);
+      assert.equal(access, 'read');
+      return { header, read: async () => ({ events: [clock] }), close: async () => {} };
+    } },
+    attachments: {},
+  };
+  let staged;
+  const host = { phone: async (action, args, session) => {
+    assert.equal(session, id);
+    if (action === 'status') return { deviceReady: true, capabilities: { files: true } };
+    assert.equal(action, 'export_session_file');
+    staged = join(process.env.DSHX_WORKSPACE, `.session-export-${args.id}`, 'session.zip');
+    const archive = unzipSync(await readFile(staged));
+    const entries = strFromU8(archive[SESSION_LOG_FILENAME]).trim().split('\n').map(JSON.parse);
+    assert.equal(entries[0].id, id);
+    assert.deepEqual(entries[1], clock);
+    return { ok: true, exported: true, destination: 'Download' };
+  }};
+  const exec = { agent: { session: { id } } };
+  const exportSession = () => callPhone({ get: key => services[key] }, host, 'export_session', {}, exec);
+  assert.equal((await exportSession()).destination, 'Download');
+  await assert.rejects(stat(staged), { code: 'ENOENT' });
+  assert.equal((await exportSession()).code, 'previous_submission');
 });
 
 test('phone bridge PolicyHost rejects missing sessions and pre-cancellation without sending a request', async () => {
@@ -7600,6 +7674,10 @@ test('Android hosting learning distinguishes execution from business results and
     event(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } })];
   const run = { id: 'learn-1', from: 0, to: 5, session: 's', workspace, execution: 'completed' };
   assert.equal(specimenEvidence(rows, run).result, 'not_checked', '点击成功与模型总结不能证明目标完成');
+  rows[2].data.message.content[0].text = JSON.stringify({
+    ok: true, execution_state: 'completed', observation: { ok: true, nodes: [{ text: '系统设置' }] },
+  });
+  assert.equal(specimenEvidence(rows, { ...run, checkText: '系统设置' }).result, 'supported');
   rows[2].data.message.content[0].text = JSON.stringify({ ok: false, execution_state: 'unknown' });
   assert.equal(specimenEvidence(rows, run).result, 'unknown');
   rows[2].data.message.content[0].text = JSON.stringify({ ok: false, execution_state: 'not_started', code: 'locked' });

@@ -285,6 +285,13 @@ fun DshScreen(
         Scaffold(
             modifier = Modifier.clipToBounds(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                val phoneActive by phone.window.active.collectAsState()
+                if (phoneActive) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.End) {
+                    Action("停止手机操作", onClick = phone.window::stop, icon = Lucide.Square, danger = true)
+                }
+            },
             bottomBar = {
                 if (!library && !logs && !tunnelConversationOpen && !(keyboardOpen && (tab in 1..2 || tab == TUNNEL_TAB))) Column(
                     Modifier.backBar { if (showTabs) 1f else backGesture.backProgress }

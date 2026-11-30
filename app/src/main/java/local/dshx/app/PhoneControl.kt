@@ -21,6 +21,7 @@ class PhoneControl(context: Context) {
     private val context = context.applicationContext
     private val settings = this.context.getSharedPreferences("phone", Context.MODE_PRIVATE)
     internal val device = PhoneDevice.get(this.context)
+    private val androidActions = AndroidActions(this.context, device)
     internal val window = PhoneWindow(this.context) { setEnabled(false) }
 
     fun finish(session: String) { main.post { window.finish(session); PhoneService.current?.clear(session) } }
@@ -101,13 +102,18 @@ class PhoneControl(context: Context) {
         } else if (method == "observe") {
             if (args.keys().asSequence().any { it != "tree" } || args.has("tree") && args.opt("tree") !is Boolean)
                 return failure("invalid_args", "组件树参数无效")
+        } else if (method in AndroidActions.methods) {
+            try { androidActions.validate(method, args) } catch (error: Exception) { return errorResult(error) }
         } else if (method in PhoneDevice.methods) {
             try { device.validate(method, args) } catch (error: Exception) { return errorResult(error) }
-        } else if (args.keys().asSequence().any { it !in fields } || fields.any {
+        } else if (args.keys().asSequence().any { it !in fields && it !in optionalFields(method) } || fields.any {
             if (it in setOf("x", "y", "endX", "endY", "ms")) args.opt(it) !is Number ||
                 runCatching { args.getDouble(it) != args.getInt(it).toDouble() }.getOrDefault(true)
             else args.opt(it) !is String
-        }) {
+        } || args.has("after") && args.opt("after") !is Boolean ||
+            args.has("alarmDate") && args.opt("alarmDate") !is String ||
+            listOf("alarmHour", "alarmMinute").any { key -> args.has(key) &&
+                (args.opt(key) !is Number || args.optDouble(key) != args.optInt(key).toDouble()) }) {
             return failure("invalid_args", "操作参数缺失、类型错误或包含多余字段")
         }
         if (method == "status") return status()
@@ -115,7 +121,7 @@ class PhoneControl(context: Context) {
         // 复制参数，避免调用方在排队期间更改待执行内容。
         val input = JSONObject(args.toString())
         val call = Call(valid, method in screenMethods, method == "open", if (method == "ask") ASK_TIMEOUT else TIMEOUT,
-            method == "key" && input.optString("name") == "lock", PhoneDevice.capability(method, input), method == "export")
+            method == "key" && input.optString("name") == "lock", PhoneDevice.capability(method, input), method in setOf("export", "export_session_file"))
         if (!pending.compareAndSet(null, call)) return failure("busy", "已有手机请求正在处理")
         val work = Runnable {
             try {
@@ -128,7 +134,12 @@ class PhoneControl(context: Context) {
                     "apps" -> call.finish(apps(input, check))
                     "open" -> call.finish(open(input.getString("package"), service, dispatch))
                     "observe" -> call.finish(service!!.observe(session, valid, check, verifyTree = input.optBoolean("tree")))
-                    "click", "input", "scroll" -> call.finish(service!!.act(method, input, session, check, dispatch))
+                    "click", "input", "scroll" -> {
+                        val result = service!!.act(method, input, session, check, dispatch)
+                        if (input.optBoolean("after") && result.optBoolean("accepted")) {
+                            call.cleanup = service.observeAfter(session, valid, check, result) { call.finish(it) }
+                        } else call.finish(result)
+                    }
                     "back", "home", "key" -> {
                         val key = if (method == "key") input.getString("name") else method
                         val action = when (key) {
@@ -148,7 +159,13 @@ class PhoneControl(context: Context) {
                     }
                     "screenshot" -> service!!.screenshot(session, valid, check, dispatch) { call.finish(it) }
                     "tap", "swipe" -> service!!.gesture(method, input, session, check, dispatch) { call.finish(it) }
-                    else -> call.cleanup = device.execute(method, input, check, dispatch, { call.finish(it) }, { enabled() && runCatching(valid).getOrDefault(false) })
+                    else -> if (method in AndroidActions.methods) {
+                        val result = androidActions.execute(method, input, check, dispatch)
+                        if (method != "next_alarm") window.handOff(session)
+                        call.finish(result)
+                    } else {
+                        call.cleanup = device.execute(method, input, check, dispatch, { call.finish(it) }, { enabled() && runCatching(valid).getOrDefault(false) })
+                    }
                 }
             } catch (error: Exception) {
                 call.connection?.service?.takeIf { call.connection === PhoneService.connection }?.clear(session)
@@ -159,7 +176,11 @@ class PhoneControl(context: Context) {
             try {
                 checkCall(call)
                 PhoneService.current?.stopApps()
-                window.show(session, method, valid) { work.run() }
+                if (method in AndroidActions.methods || method in setOf("ask", "export_session_file")) work.run()
+                else window.show(session, method, valid) {
+                    if (method == "observe" || method == "screenshot") window.uncover { work.run() }
+                    else work.run()
+                }
             } catch (error: Exception) { call.finish(errorResult(error)) }
         }
         if (!main.postAtTime(job, call, SystemClock.uptimeMillis())) {
@@ -191,6 +212,12 @@ class PhoneControl(context: Context) {
             }
             pending.compareAndSet(call, null)
         }
+    }
+
+    private fun optionalFields(method: String) = when (method) {
+        "click" -> setOf("after", "alarmDate", "alarmHour", "alarmMinute")
+        "input", "scroll" -> setOf("after")
+        else -> emptySet()
     }
 
     /** 原生规则不登记伪造会话；只在主线程短期借用空闲观察，并复用相同节点动作检查。 */
@@ -299,7 +326,7 @@ class PhoneControl(context: Context) {
         private val main = Handler(Looper.getMainLooper())
         private val pending = AtomicReference<Call?>()
         private val screenMethods = setOf("observe", "click", "input", "scroll", "back", "home", "key", "screenshot", "tap", "swipe")
-        private val methods = setOf("status", "apps", "open") + screenMethods + PhoneDevice.methods
+        private val methods = setOf("status", "apps", "open") + screenMethods + PhoneDevice.methods + AndroidActions.methods
         fun success() = PhoneReply.success()
         fun failure(code: String, message: String) = PhoneReply.failure(code, message)
         fun actionResult(accepted: Boolean) = PhoneReply.actionResult(accepted)

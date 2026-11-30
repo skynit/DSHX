@@ -1,5 +1,6 @@
 package local.dshx.app
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -794,6 +795,28 @@ private fun PhoneSettings(phone: PhoneControl, revision: Int, permission: (Strin
     Panel(padding = 0) {
         SettingsRow("通知权限", if (capabilities.optBoolean("notificationsPermission")) "已允许，用于后台语音与运行状态提示。" else "尚未允许，后台语音与运行状态通知可能不可见。") {
             Action("打开设置", { permission("notifications") })
+        }
+    }
+    Section("手机文件")
+    Panel(padding = 0) {
+        val filesAllowed = capabilities.optBoolean("files")
+        SettingsSwitch("允许文件操作", "允许助手访问应用可读写的文件、导出会话。", checked = filesAllowed) {
+            permission(if (it) "files_on" else "files_off")
+        }
+        if (filesAllowed) {
+            Divider()
+            val writable = capabilities.optBoolean("directoryWritable")
+            SettingsRow("授权目录", when {
+                writable -> "已允许读写"
+                capabilities.optBoolean("directoryReady") -> "已允许读取"
+                Build.VERSION.SDK_INT < 29 -> "导出会话前请选择一个可写目录。"
+                else -> "未选择"
+            }) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Action("选择目录", { permission("directory") })
+                    if (capabilities.optBoolean("directoryReady")) Action("撤销授权", { permission("revoke") })
+                }
+            }
         }
     }
     Panel(padding = 0) {

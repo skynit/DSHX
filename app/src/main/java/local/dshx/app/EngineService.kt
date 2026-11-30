@@ -30,6 +30,9 @@ class DshApp : Application(), PhoneEvents {
     override fun phoneChanged() { appHost.screenEvent() }
     override fun phoneStopped() { appHost.cancelPhone() }
     override fun ownsPhoneWindow(id: Int) = PhoneWindow.current?.owns(id) == true
+    override fun ownsPassThroughWindow(id: Int) = PhoneDevice.get(this).ownsOverlay(id)
+    override fun guardedPhoneSave(node: android.view.accessibility.AccessibilityNodeInfo) = HonorAlarm.save(node)
+    override fun verifyPhoneSave(nodes: List<android.view.accessibility.AccessibilityNodeInfo>, args: JSONObject) = HonorAlarm.verify(nodes, args)
     override fun closePhoneWindow() { PhoneWindow.current?.close() }
     override fun onCreate() {
         super.onCreate()

@@ -44,7 +44,9 @@ class PhoneService : AccessibilityService() {
     private var image: Image? = null
     private var revision = 0L
     private var screenshotBusy = false
-    private var expiry: Runnable? = null
+    private var frameExpiry: Runnable? = null
+    private var imageExpiry: Runnable? = null
+    private var lastScreenEvent = 0L
     private val events get() = application as? PhoneEvents
 
     override fun onServiceConnected() {
@@ -57,9 +59,11 @@ class PhoneService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         // 小窗中的进度文字不会改变目标页面；小窗移动、缩放等窗口结构变化仍使观察失效。
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED && events?.ownsPhoneWindow(event.windowId) == true) return
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            (events?.ownsPhoneWindow(event.windowId) == true || events?.ownsPassThroughWindow(event.windowId) == true)) return
         // 即使应用跳走又返回原窗口，旧凭证也不能复用；同窗口内容改变同样作废。
         revision++
+        lastScreenEvent = SystemClock.uptimeMillis()
         clear()
         events?.phoneChanged()
     }
@@ -88,10 +92,19 @@ class PhoneService : AccessibilityService() {
 
     internal fun clear(owner: String? = null) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (owner != null && frame?.session != owner && image?.session != owner) return
-        expiry?.let(main::removeCallbacks)
-        expiry = null
+        if (owner == null || image?.session == owner) clearImage()
+        if (owner == null || frame?.session == owner) clearFrame()
+    }
+
+    private fun clearImage() {
+        imageExpiry?.let(main::removeCallbacks)
+        imageExpiry = null
         image = null
+    }
+
+    private fun clearFrame() {
+        frameExpiry?.let(main::removeCallbacks)
+        frameExpiry = null
         val old = frame
         frame = null
         old?.targets?.values?.forEach { it.node.recycle() }
@@ -132,7 +145,8 @@ class PhoneService : AccessibilityService() {
                 !target.isInPictureInPictureMode, "no_window", "当前活动窗口不是可操作的前台应用")
             val bounds = Rect().also(target::getBoundsInScreen)
             requireState(!bounds.isEmpty, "no_window", "前台窗口没有可见区域")
-            val layout = visible.map { Window(it.id, it.type, it.layer, Rect().also(it::getBoundsInScreen), it.isActive, it.isFocused) }
+            val layout = visible.filterNot { events?.ownsPassThroughWindow(it.id) == true }
+                .map { Window(it.id, it.type, it.layer, Rect().also(it::getBoundsInScreen), it.isActive, it.isFocused) }
                 .sortedBy { it.id }
             requireState(layout.none { it.id != target.id && it.active && it.kind != AccessibilityWindowInfo.TYPE_INPUT_METHOD },
                 "window_changed", "其他活动窗口遮挡了前台应用")
@@ -201,7 +215,7 @@ class PhoneService : AccessibilityService() {
 
     internal fun observe(session: String, valid: () -> Boolean, check: () -> Unit, verifyTree: Boolean): JSONObject {
         check()
-        clear()
+        clearFrame()
         val root = rootInActiveWindow ?: throw PhoneFailure("no_window", "没有可读取的前台界面")
         val targets = linkedMapOf<String, Target>()
         val reads = mutableListOf<ReadNode>()
@@ -215,7 +229,8 @@ class PhoneService : AccessibilityService() {
             var visited = 0
             var truncated = false
             var bytes = 1024 // 为观测元数据预留空间；按最终 JSON 的 UTF-8 字节数累计。
-            fun visit(node: AccessibilityNodeInfo, depth: Int, clickParent: String, parent: ReadNode? = null, parentId: String = "", childIndex: Int = 0) {
+            fun visit(node: AccessibilityNodeInfo, depth: Int, clickParent: String, parent: ReadNode? = null,
+                      parentId: String = "", childIndex: Int = 0, row: String = "") {
                 // 完整状态检查包含系统查询，每16节点执行一次；入口与返回前仍强制检查。
                 if (++visited % 16 == 0) check()
                 if (visited > 2048 || depth > 32 || targets.size >= 200 || SystemClock.elapsedRealtime() >= deadline) {
@@ -226,7 +241,9 @@ class PhoneService : AccessibilityService() {
                     !node.packageName.isNullOrEmpty() && node.packageName.toString() != screen.name) { if (verifyTree) truncated = true; return }
                 val bounds = Rect().also(node::getBoundsInScreen)
                 val read = if (verifyTree) ReadNode(AccessibilityNodeInfo.obtain(node), bounds, signature(node), parent).also(reads::add) else null
-                val actions = actions(node).filter { actionable(node, screen, bounds, it) }
+                val supported = actions(node)
+                val actions = supported.filter { actionable(node, screen, bounds, it) }
+                val rowId = if (node.collectionItemInfo != null) "row$visited" else row
                 var clickTarget = clickParent
                 val text = node.text?.toString().orEmpty()
                 val description = node.contentDescription?.toString().orEmpty()
@@ -244,6 +261,10 @@ class PhoneService : AccessibilityService() {
                         .put("selectionStart", node.textSelectionStart).put("selectionEnd", node.textSelectionEnd)
                         .put("clickTarget", clickTarget).put("actions", JSONArray(actions))
                         .put("textTruncated", text.length > 256 || description.length > 256 || state.length > 256 || node.viewIdResourceName.orEmpty().length > 256)
+                    if (rowId.isNotEmpty()) entry.put("row", rowId)
+                    if (actions.isEmpty() && supported.isNotEmpty()) {
+                        entry.put("actionBlocked", if (!node.isEnabled) "disabled" else blockReason(screen, bounds).ifEmpty { "not_visible" })
+                    }
                     val size = entry.toString().toByteArray(Charsets.UTF_8).size + 1
                     if (bytes + size > 256 * 1024) { truncated = true; return }
                     bytes += size
@@ -259,7 +280,7 @@ class PhoneService : AccessibilityService() {
                     if (visited >= 2048 || targets.size >= 200 || SystemClock.elapsedRealtime() >= deadline) { truncated = true; break }
                     val child = node.getChild(index)
                     if (child == null) { truncated = true; continue }
-                    try { visit(child, depth + 1, clickTarget, read, childParentId, index) } finally { child.recycle() }
+                    try { visit(child, depth + 1, clickTarget, read, childParentId, index, rowId) } finally { child.recycle() }
                 }
             }
             visit(root, 0, "")
@@ -274,10 +295,38 @@ class PhoneService : AccessibilityService() {
                 "result_too_large", "观测结果超过大小限制")
             frame = Frame(id, session, valid, SystemClock.elapsedRealtime() + PhoneReply.SNAPSHOT_LIFETIME, screen, root, targets, revision, reads)
             retained = true
-            expiry = Runnable { clear() }.also { main.postDelayed(it, PhoneReply.SNAPSHOT_LIFETIME) }
+            frameExpiry = Runnable { clearFrame() }.also { main.postDelayed(it, PhoneReply.SNAPSHOT_LIFETIME) }
             return result
         } finally {
             if (!retained) { targets.values.forEach { it.node.recycle() }; reads.forEach { it.node.recycle() }; root.recycle() }
+        }
+    }
+
+    internal fun observeAfter(session: String, valid: () -> Boolean, check: () -> Unit, result: JSONObject,
+                              finish: (JSONObject) -> Unit): () -> Unit {
+        val until = SystemClock.uptimeMillis() + 700
+        val poll = object : Runnable {
+            override fun run() {
+                val now = SystemClock.uptimeMillis()
+                if (now < until && now - lastScreenEvent < 120) { main.postDelayed(this, 60); return }
+                val next = try { observe(session, valid, check) } catch (error: Exception) { PhoneReply.errorResult(error) }
+                finish(result.put("observation", next))
+            }
+        }
+        main.postDelayed(poll, 150)
+        return { main.removeCallbacks(poll) }
+    }
+
+    private fun blockReason(screen: Screen, bounds: Rect): String {
+        val window = screen.windows.single { it.id == screen.window }
+        if (!window.bounds.contains(bounds) || !Rect(0, 0, screen.width, screen.height).contains(bounds)) return "outside_window"
+        val cover = screen.windows.filter { it.id != window.id && it.layer >= window.layer && Rect.intersects(it.bounds, bounds) }
+            .maxByOrNull { it.layer } ?: return ""
+        return when {
+            events?.ownsPhoneWindow(cover.id) == true -> "phone_window"
+            cover.kind == AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "keyboard"
+            cover.kind == AccessibilityWindowInfo.TYPE_SYSTEM -> "system_window"
+            else -> "other_window"
         }
     }
 
@@ -294,7 +343,11 @@ class PhoneService : AccessibilityService() {
             requireState(node.refresh())
             val bounds = Rect().also(node::getBoundsInScreen)
             val requestedAction = if (method == "scroll") args.getString("direction") else method
-            requireState(bounds == target.bounds && signature(node) == target.signature && actionable(node, saved.screen, bounds, requestedAction))
+            requireState(bounds == target.bounds && signature(node) == target.signature)
+            val blocker = blockReason(saved.screen, bounds)
+            requireState(actionable(node, saved.screen, bounds, requestedAction), "obscured",
+                "控件不可操作：${blocker.ifEmpty { "not_visible" }}")
+            if (method == "click" && events?.guardedPhoneSave(node) == true) events?.verifyPhoneSave(saved.targets.values.map { it.node }, args)
             // 验证父链仍回到原根，并拒绝任何密码、敏感或隐藏的祖先分支。
             var parent: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
             var attached = false
@@ -373,7 +426,7 @@ class PhoneService : AccessibilityService() {
         check()
         requireState(Build.VERSION.SDK_INT >= 30, "screenshot_unsupported", "Android 8–10 不支持无障碍截图，需要 Android 11 或更新版本")
         requireState(!screenshotBusy, "busy", "上一张截图尚未完成")
-        clear()
+        clearImage()
         val root = rootInActiveWindow ?: throw PhoneFailure("no_window", "没有可截图的前台应用")
         val screen = try { screen(root) } finally { root.recycle() }
         val revision = revision
@@ -404,7 +457,7 @@ class PhoneService : AccessibilityService() {
                                         SystemClock.elapsedRealtime() + PhoneReply.SNAPSHOT_LIFETIME, screen, revision,
                                         value.getInt("width"), value.getInt("height"))
                                     image = saved
-                                    expiry = Runnable { clear() }.also { main.postDelayed(it, PhoneReply.SNAPSHOT_LIFETIME) }
+                                    imageExpiry = Runnable { clearImage() }.also { main.postDelayed(it, PhoneReply.SNAPSHOT_LIFETIME) }
                                     value.put("screenshot", saved.id).put("expiresInMs", PhoneReply.SNAPSHOT_LIFETIME)
                                 }
                                 complete(value.put("package", screen.name))
@@ -443,10 +496,8 @@ class PhoneService : AccessibilityService() {
             val ms = if (method == "swipe") args.getInt("ms").toLong() else 80L
             requireState(ms in 50..3000, "invalid_args", "滑动时长必须为 50 到 3000 毫秒")
             val bounds = Rect(minOf(start.x, end.x), minOf(start.y, end.y), maxOf(start.x, end.x) + 1, maxOf(start.y, end.y) + 1)
-            val window = saved.screen.windows.single { it.id == saved.screen.window }
-            requireState(window.bounds.contains(bounds) && saved.screen.windows.none {
-                it.id != window.id && it.layer >= window.layer && Rect.intersects(it.bounds, bounds)
-            }, "obscured", "手势区域超出应用窗口或存在系统栏、键盘等遮挡")
+            val blocker = blockReason(saved.screen, bounds)
+            requireState(blocker.isEmpty(), "obscured", "无法派发手势：$blocker")
             // 整条路径还必须避开密码与敏感控件，截图操作不能绕过节点操作的保护。
             val current = rootInActiveWindow ?: throw PhoneFailure("no_window", "当前没有前台窗口")
             var visited = 0
@@ -454,6 +505,8 @@ class PhoneService : AccessibilityService() {
             fun safe(node: AccessibilityNodeInfo, depth: Int = 0, inherited: Boolean = false): Boolean {
                 if (depth > 40 || ++visited > 2048 || SystemClock.uptimeMillis() > deadline) return false
                 val area = Rect().also(node::getBoundsInScreen)
+                requireState(events?.guardedPhoneSave(node) != true || !Rect.intersects(area, bounds),
+                    "alarm_confirmation_required", "请使用组件点击并校验时间后再保存荣耀闹钟")
                 val sensitive = inherited || protected(node)
                 if (sensitive && (area.isEmpty || Rect.intersects(area, bounds))) return false
                 for (i in 0 until minOf(node.childCount, 500)) {

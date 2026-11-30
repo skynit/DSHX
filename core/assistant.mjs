@@ -167,9 +167,10 @@ export function trackActions(ctx, directory = process.env.DSHX_ASSISTANT_DIR) {
     const outcome = nativeState === 'unknown' ? 'unknown' : cancelled ? 'cancelled'
       : result.isError || value?.ok === false ? 'failed' : 'success';
     const metrics = {};
-    if (exec.name === 'phone_observe' && Array.isArray(value?.nodes)) {
-      metrics.nodeCount = value.nodes.length;
-      metrics.treeTruncated = value.truncated === true;
+    const observation = exec.name === 'phone_observe' ? value : value?.observation;
+    if (exec.name.startsWith('phone_') && Array.isArray(observation?.nodes)) {
+      metrics.nodeCount = observation.nodes.length;
+      metrics.treeTruncated = observation.truncated === true;
     }
     if (exec.name === 'phone_screenshot' && value?.image) {
       for (const key of ['bytes', 'width', 'height']) {

@@ -1,13 +1,21 @@
 package local.dshx.app
 
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.lang.ref.WeakReference
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** PhoneControl 创建的操作小窗状态；只接受固定操作名称，不接收工具参数和界面正文。 */
 internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) {
@@ -37,9 +45,13 @@ internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) 
     private var page = WeakReference<PhoneWindowActivity>(null)
     private var ready = false
     private var pending: (() -> Unit)? = null
+    private var notification = false
+    private val running = MutableStateFlow(false)
+    val active = running.asStateFlow()
     private val watch = object : Runnable {
         override fun run() {
-            if (owners.values.any { !runCatching(it).getOrDefault(false) } || PhoneService.current == null) {
+            if (owners.values.any { !runCatching(it).getOrDefault(false) } ||
+                (ready || pending != null) && PhoneService.current == null) {
                 close()
                 return
             }
@@ -58,18 +70,22 @@ internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) 
             history = emptyList()
         }
         owners[session] = valid
-        // 无法显示小窗时仍登记任务，结束后同样返回 DSH。
-        if (PhoneService.current == null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            run()
-            return
-        }
+        running.value = true
         count++
         title = label(method)
         history = (history + Step(count, title.removePrefix("正在"), SystemClock.elapsedRealtime())).takeLast(3)
         detail = "第 $count 次手机调用 · 执行中"
-        page.get()?.render()
         main.removeCallbacks(watch)
         main.postDelayed(watch, 250)
+        if (notification || (page.get() == null && pending == null && showNotification())) {
+            run()
+            return
+        }
+        if (PhoneService.current == null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            run()
+            return
+        }
+        page.get()?.render()
         if (ready) { run(); return }
         pending = run
         try {
@@ -114,6 +130,21 @@ internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) 
         openApp()
     }
 
+    fun handOff(session: String) {
+        if (owners.remove(session) != null && owners.isEmpty()) close()
+    }
+
+    fun uncover(run: () -> Unit) {
+        val old = page.get()
+        if (old == null) {
+            run()
+            return
+        }
+        page.clear()
+        old.closeWindow()
+        main.postDelayed({ if (current === this) run() }, 280)
+    }
+
     fun openApp() {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
@@ -125,16 +156,37 @@ internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) 
         main.removeCallbacksAndMessages(null)
         pending = null
         owners.clear()
+        running.value = false
         ready = false
         if (current === this) current = null
         val old = page.get()
         page.clear()
         old?.closeWindow()
+        if (notification) {
+            context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+            notification = false
+        }
     }
 
     fun owns(window: Int): Boolean = page.get()?.owns(window) == true
 
+    private fun showNotification(): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled() || Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        manager.createNotificationChannel(NotificationChannel("phone-control", "手机操作", NotificationManager.IMPORTANCE_LOW))
+        if (manager.getNotificationChannel("phone-control")?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val stop = PendingIntent.getBroadcast(context, 2, Intent(context, PhoneStopReceiver::class.java)
+            .putExtra("window", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(NOTIFICATION_ID, Notification.Builder(context, "phone-control")
+            .setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("DSHX 正在操作手机").setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "停止手机操作", stop).build()).build())
+        notification = true
+        return true
+    }
+
     companion object {
+        private const val NOTIFICATION_ID = 7302
         private var active = WeakReference<PhoneWindow>(null)
         var current: PhoneWindow?
             get() = active.get()
@@ -166,5 +218,11 @@ internal class PhoneWindow(context: Context, private val stopPhone: () -> Unit) 
             "torch" -> "正在操作手电筒"
             else -> "正在操作手机"
         }
+    }
+}
+
+class PhoneStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        PhoneWindow.current?.takeIf { it.id == intent.getStringExtra("window") }?.stop()
     }
 }

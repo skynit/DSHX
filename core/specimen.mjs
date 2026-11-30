@@ -74,13 +74,15 @@ export function specimenEvidence(events, run) {
       call.result = event.seq;
       unknown ||= value?.execution_state === 'unknown';
       failed ||= event.data.message?.isError === true || Boolean(event.data.error) || value?.ok === false && value?.execution_state !== 'unknown';
-      if (call.name === 'phone_observe') {
-        verified = run.checkText && call.seq > lastAction && value?.ok === true && value.truncated !== true &&
-          value.nodes?.some(node => node.text === run.checkText && node.textTruncated !== true) ? { seq: event.seq, text: run.checkText } : undefined;
+      const observation = call.name === 'phone_observe' ? value
+        : value?.ok === true && ['phone_click', 'phone_input', 'phone_scroll'].includes(call.name) ? value.observation : undefined;
+      if (call.name === 'phone_observe' || observation) {
+        verified = run.checkText && call.seq >= lastAction && observation?.ok === true && observation.truncated !== true &&
+          observation.nodes?.some(node => node.text === run.checkText && node.textTruncated !== true) ? { seq: event.seq, text: run.checkText } : undefined;
       }
-      if (call.name === 'phone_observe' && value?.ok === true && value.truncated !== true) {
-        for (const node of value.nodes ?? []) {
-          if (value.snapshot && node.id && bounded(node.text, 300)) nodes.set(`${value.snapshot}:${node.id}`, node.text);
+      if (observation?.ok === true && observation.truncated !== true) {
+        for (const node of observation.nodes ?? []) {
+          if (observation.snapshot && node.id && bounded(node.text, 300)) nodes.set(`${observation.snapshot}:${node.id}`, node.text);
           if (bounded(node.text, 300) && node.textTruncated !== true && !secret(node.text) && observations.length < 8 && !observations.includes(node.text)) observations.push(node.text);
         }
       }

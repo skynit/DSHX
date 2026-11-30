@@ -5425,6 +5425,7 @@ class CoreTest {
     @Test @LooperMode(LooperMode.Mode.PAUSED)
     fun phoneWindowWaitsForPictureInPictureAndStaysUntilItsSessionsFinish() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
         val controller = phoneService()
         val window = PhoneWindow(context) { fail("display must not stop the phone") }
@@ -5493,8 +5494,32 @@ class CoreTest {
     }
 
     @Test @LooperMode(LooperMode.Mode.PAUSED)
+    fun phoneWindowKeepsNotificationAndStopAvailableWithoutAccessibility() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, false)
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        var stopped = false
+        val window = PhoneWindow(context) { stopped = true }
+        try {
+            window.show("root", "device", { true }) { window.result(PhoneControl.success()) }
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+            assertTrue(window.active.value)
+            assertNull(shadowOf(context).nextStartedActivity)
+            val action = manager.activeNotifications.single().notification.actions.single().actionIntent
+            val request = shadowOf(action).savedIntent
+            assertEquals(PhoneStopReceiver::class.java.name, request.component!!.className)
+            PhoneStopReceiver().onReceive(context, request)
+            assertTrue(stopped)
+            assertFalse(window.active.value)
+            assertEquals(0, manager.activeNotifications.size)
+        } finally { window.close() }
+    }
+
+    @Test @LooperMode(LooperMode.Mode.PAUSED)
     fun phoneWindowExpansionReturnsToDshWithoutStoppingTheTask() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
         val controller = phoneService()
         val window = PhoneWindow(context) { fail("展开小窗不能停止手机任务") }
@@ -5529,6 +5554,7 @@ class CoreTest {
     @Test @LooperMode(LooperMode.Mode.PAUSED)
     fun phoneWindowKeepsThreeRealStepsAndSeparatesReturnedFailedAndUnknownResults() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
         val controller = phoneService()
         val window = PhoneWindow(context) { }
@@ -5563,6 +5589,7 @@ class CoreTest {
     @Test @LooperMode(LooperMode.Mode.PAUSED)
     fun phoneWindowStopDisablesPhoneAndDiscardsWorkBeforePictureInPictureIsReady() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(context.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
         val controller = phoneService()
         val control = PhoneControl(context)
@@ -5753,6 +5780,35 @@ class CoreTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(shadowOf(controller.get()).globalActionsPerformed.isEmpty())
         } finally { controller.destroy() }
+    }
+
+    @Test fun phoneControlValidatesNativeAndroidRequestsBeforeDispatch() {
+        val control = PhoneControl(RuntimeEnvironment.getApplication())
+        fun alarm() = JSONObject().put("hour", 15).put("minute", 0)
+        fun call(name: String, args: JSONObject) = control.execute(name, args, "root") { true }
+        phoneFailure("invalid_args", call("set_alarm", alarm()))
+        phoneFailure("date_requires_clock_ui", call("set_alarm", alarm().put("date", java.time.LocalDate.now().plusDays(3).toString())))
+        phoneFailure("invalid_args", call("set_alarm", alarm().put("days", JSONArray(listOf(1, 1)))))
+        phoneFailure("invalid_args", call("set_timer", JSONObject().put("seconds", 1.5)))
+        phoneFailure("invalid_args", call("dial", JSONObject().put("number", "*#06#")))
+        phoneFailure("invalid_args", call("settings", JSONObject().put("page", "android.settings.AIRPLANE_MODE_SETTINGS")))
+        phoneFailure("wrong_thread", call("set_alarm", alarm().put("days", JSONArray(listOf(1, 7)))))
+        phoneFailure("wrong_thread", call("set_timer", JSONObject().put("seconds", 15)))
+    }
+
+    @Test fun phoneHonorAlarmRejectsTypedValuesThatNeverReachedThePicker() {
+        fun picker(value: String) = AccessibilityNodeInfo.obtain().apply {
+            viewIdResourceName = "com.hihonor.deskclock:id/hwadvancednumberpicker_textview"
+            contentDescription = "已选中，$value"
+            shadowOf(this).setRefreshReturnValue(true)
+        }
+        val args = JSONObject().put("alarmDate", java.time.LocalDate.now().plusDays(1).toString())
+            .put("alarmHour", 15).put("alarmMinute", 0)
+        val wrongTime = assertThrows(PhoneFailure::class.java) { HonorAlarm.verify(listOf(picker("00"), picker("28")), args) }
+        assertEquals("alarm_time_mismatch", wrongTime.code)
+        val noDate = assertThrows(PhoneFailure::class.java) { HonorAlarm.verify(listOf(picker("15"), picker("00")), args) }
+        assertEquals("alarm_date_unverified", noDate.code)
+        assertEquals(2309L, HonorAlarm.parseMinutes("1 天 14 小时 29 分钟后响铃"))
     }
 
     @Test fun phoneControlRefusesDisabledOfflineLockedAndScreenOffOperations() {
@@ -5963,7 +6019,7 @@ class CoreTest {
             }
             for (method in listOf("click", "input")) {
                 val args = arguments().put("text", "blocked")
-                assertEquals("stale_snapshot", assertThrows(PhoneFailure::class.java) {
+                assertEquals("obscured", assertThrows(PhoneFailure::class.java) {
                     service.act(method, args, "root", {}, { dispatched.incrementAndGet() })
                 }.code)
             }

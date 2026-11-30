@@ -1,11 +1,15 @@
 package local.dshx.app
 
 import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import androidx.core.content.FileProvider
@@ -81,6 +85,7 @@ internal class PhoneFiles(private val context: Context) {
                 val result = when (method) {
                     "read_file" -> read(args.getString("path"), ::current, stream, signal)
                     "share" -> share(args.getString("path"), ::current, stream)
+                    "export_session_file" -> exportSession(args.getString("id"), ::current, dispatch, stream, signal)
                     else -> export(args.getString("path"), args.optString("name"), ::current, dispatch, stream, signal)
                 }
                 current(); finish(result)
@@ -97,6 +102,41 @@ internal class PhoneFiles(private val context: Context) {
             closed.set(true)
             thread(name = "phone-files-cancel", isDaemon = true) { signal.cancel(); runCatching { stream.getAndSet(null)?.close() } }
             Unit
+        }
+    }
+    private fun exportSession(id: String, check: () -> Unit, dispatch: () -> Unit, stream: AtomicReference<Closeable?>,
+                              signal: CancellationSignal): JSONObject {
+        if (!validExportId(id)) throw PhoneFailure("invalid_args", "会话归档标识无效")
+        val path = "workspace:.session-export-$id/session.zip"
+        val name = "dshx-session-$id.zip"
+        if (Build.VERSION.SDK_INT < 29) {
+            return export(path, name, check, dispatch, stream, signal).put("destination", "授权目录")
+        }
+        input(path).use { source ->
+            stream.set(source)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            check()
+            dispatch()
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw PhoneFailure("export_failed", "无法在 Download 创建会话归档")
+            var complete = false
+            try {
+                val output = resolver.openOutputStream(uri, "w") ?: throw PhoneFailure("export_failed", "无法写入会话归档")
+                stream.set(Closeable { try { source.close() } finally { output.close() } })
+                output.use { copy(source, it, check) }
+                check()
+                if (resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) != 1)
+                    throw PhoneFailure("export_failed", "无法发布会话归档")
+                complete = true
+                return PhoneReply.success().put("exported", true).put("destination", Environment.DIRECTORY_DOWNLOADS).put("name", name)
+            } finally {
+                if (!complete) runCatching { resolver.delete(uri, null, null) }
+            }
         }
     }
 
@@ -259,6 +299,7 @@ internal class PhoneFiles(private val context: Context) {
     }
     companion object {
         const val MAX_EXPORT = 16L * 1024 * 1024
+        fun validExportId(id: String): Boolean = id.matches(Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
         internal fun parts(path: String): List<String> {
             if (path.length > 2048 || path.startsWith('/') || '\\' in path || path.any { it.code < 32 }) throw PhoneFailure("path_denied", "文件路径无效")
             if (path.isEmpty()) return emptyList()

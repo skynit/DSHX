@@ -19,7 +19,7 @@
 
 ## 职责与实现
 
-手机模块把模型命名工具转成 Android 系统调用；当前 Node 侧注册 **28 个 `phone_*` 工具**。普通设备能力与屏幕无障碍能力分开实现。
+手机模块把模型命名工具转成 Android 系统调用。普通设备能力与屏幕无障碍能力分开实现。
 
 | 文件或组件 | 创建方与职责 |
 |---|---|
@@ -28,11 +28,12 @@
 | [`PhoneService.kt`](../app/src/main/java/local/dshx/app/PhoneService.kt) | 用户在系统设置授权后由 Android 创建的无障碍服务；无障碍服务是系统提供的界面节点观察与动作接口，本组件负责控件树、节点点击、文本替换、滚动、系统按键、截图和手势 |
 | [`PhoneDevice.kt`](../app/src/main/java/local/dshx/app/PhoneDevice.kt) | `PhoneControl` 取得的共享设备能力对象，处理设备信息、剪贴板、通知、提问、分享、位置、传感器、手电等；按需检查独立开关和系统授权 |
 | [`PhoneFiles.kt`](../app/src/main/java/local/dshx/app/PhoneFiles.kt) | `PhoneDevice` 使用的文件交接对象，区分应用工作区与系统选择器授权目录；处理限量文本读取、导出和文件分享 |
-| [`PhoneWindow.kt`](../app/src/main/java/local/dshx/app/PhoneWindow.kt) | `PhoneControl` 创建的操作小窗状态，记录当前动作名称、次数和结果，持有立即停止入口 |
+| [`PhoneWindow.kt`](../app/src/main/java/local/dshx/app/PhoneWindow.kt) | `PhoneControl` 创建的任务状态，提供通知栏停止入口，并在通知不可用时保留操作小窗 |
+| [`AndroidActions.kt`](../app/src/main/java/local/dshx/app/AndroidActions.kt) | 原生工具调用的固定 Android 请求与参数检查，走系统或接收应用的标准入口 |
 | [`PhoneWindowActivity.kt`](../app/src/main/java/local/dshx/app/PhoneWindowActivity.kt) | Android 创建的独立操作页面，在支持时进入系统画中画，显示操作提示；画中画是系统把现有页面缩小显示的能力，不是另一块虚拟屏幕 |
 | [`phone_service.xml`](../app/src/main/res/xml/phone_service.xml) · [`phone_files.xml`](../app/src/main/res/xml/phone_files.xml) | 分别配置无障碍服务能力和系统文件分享允许交接的路径 |
 
-操作小窗沿用应用的明暗主题，当前动作使用 14sp，状态、调用次数与耗时使用 12sp；sp 是 Android 会随系统字体大小调整的文字单位。小窗记录最近三次真实调用，当前动作下方按可用高度显示前两次记录，较新的记录优先；空间不足或系统字体放大时先减少历史行，保留当前动作和结果。耗时从本次调用进入小窗时开始，以 Android 的单调时钟计算，调用返回后停止累计，不代表完整任务耗时。
+通知可用时，手机界面操作在通知栏提供「停止手机操作」，避免进度窗盖住目标。通知不可用时，支持画中画的设备会在读取目标界面前自动收起操作小窗，仍可回到 DSHX 停止手机操作。文字提示另由无障碍服务或系统悬浮权限显示，窗口不接收触摸。小窗沿用应用的明暗主题，记录最近三次调用，每步耗时从调用进入小窗到返回。
 
 整轮手机任务结束后，宿主关闭操作小窗并把已有 DSHX 主界面切回前台，保留当前页面和聊天内容；同一小窗内仍有其他会话执行时继续等待，重复或无关的结束通知不会再次打开主界面。不支持画中画或未连接无障碍服务时，可用的普通设备操作也遵循相同的结束返回规则。手动放大操作小窗会关闭操作面板并返回 DSHX，正在执行的任务继续运行；它与“停止手机操作”不同，不会关闭手机操作开关。
 
@@ -49,9 +50,28 @@
 | 通知与用户交接 | `phone_notify`、`phone_toast`、`phone_ask`、`phone_vibrate`、`phone_share`、`phone_open_url`、`phone_overlay` |
 | 位置与硬件 | `phone_location`、`phone_sensors`、`phone_sensor`、`phone_torch` |
 
-**先观察再操作。** `phone_observe` 返回一次界面快照编号 `snapshot` 和节点编号 `node`。这些编号由原生服务依据真实窗口创建，绑定当前会话、界面状态和有效时间，不能由模型猜测。点击、输入和滚动必须引用有效观察；操作后重新观察结果。输入是替换控件全部文本，不是模拟逐字键盘输入，密码框不接收该操作。
+## 无需模拟点击的 Android 操作
 
-**截图与坐标。** 常规操作优先使用无障碍控件树；只有节点信息不能回答当前问题或用户明确需要画面时才使用截图。截图需要 Android 11 及以上系统和支持图片输入的实际模型；坐标动作还绑定该次截图凭据，10 秒内有效且一次性消费。屏幕或窗口变化会使旧凭据失效，不能沿用旧坐标盲目重放。
+Android 的 Intent 是 DSHX 交给系统分派的请求。系统查找支持该请求的应用，再把时分、号码、地址等参数交给它处理。下表的工具已接入手机桥。接收应用必须安装并支持相应请求。
+
+| 操作 | 工具 | 回执 |
+|---|---|---|
+| 创建下一次响铃或每周重复闹钟 | `phone_set_alarm` | 请求已交给 Android，是否设置成功需另行核实 |
+| 设倒计时 | `phone_set_timer` | 请求已交给 Android，是否开始倒计时取决于时钟应用 |
+| 查看闹钟或倒计时页面 | `phone_show_alarms`、`phone_show_timers` | 打开接收应用 |
+| 读取下一次响铃 | `phone_next_alarm` | 系统报告的下一次响铃及设备时区。无法列出全部闹钟 |
+| 预填日历事件、联系人 | `phone_calendar_event`、`phone_add_contact` | 打开编辑器，用户确认保存 |
+| 预填拨号、短信、邮件 | `phone_dial`、`phone_sms_draft`、`phone_email_draft` | 打开对应界面，用户拨出或发送 |
+| 地图搜索 | `phone_map` | 打开地图并传入地址或地点 |
+| 打开系统设置 | `phone_settings` | 支持系统首页、Wi-Fi、蓝牙、日期时间、声音、显示、无障碍和位置 |
+| 导出当前会话 | `phone_export_session` | 在「设置 → 手机操作与权限 → 手机文件」开启文件操作后，把会话和附件打成不超过 16 MiB 的 ZIP。Android 10 及以上写入 Download，较旧系统使用已授权目录 |
+| 已有设备能力 | `phone_open`、`phone_open_url`、`phone_device`、`phone_notify`、`phone_toast`、`phone_vibrate`、`phone_share`、`phone_clipboard`、`phone_location`、`phone_sensors`、`phone_sensor`、`phone_torch` | 按各自的系统权限和硬件能力执行 |
+
+普通单次闹钟只在目标日期正好对应设备当地时间下一次出现该时分时提交。其他日期返回 `date_requires_clock_ui`，由助手打开时钟的指定日期界面。荣耀时钟保存单次闹钟前，手机桥核对滚轮实际选中的值、响铃倒计时和单次状态。保存之后以同一条记录的日期、时间和开关分别报告核验结果。
+
+**先观察再操作。** `phone_observe` 返回窗口关联的快照编号 `snapshot` 和节点编号 `node`。工具返回 `row` 时，同一编号下的节点属于同一个可访问列表项。动作被覆盖或禁用时可能包含 `actionBlocked`。点击、输入和滚动必须引用有效观察。带 `after: true` 时，操作接受后等待界面短暂稳定，再在 `observation` 返回新的组件树或观察失败回执。输入替换控件文字，保存前仍需要确认应用实际采用了该值。
+
+**截图与坐标。** 常规操作优先使用无障碍控件树，只在节点缺少任务所需信息或用户明确需要画面时截图。截图需要 Android 11 及以上，并要求模型可读取图片。组件树和截图各自持有凭证，界面或窗口变化仍使旧凭证失效。坐标动作绑定该次截图且一次性消费，10 秒有效。遮挡错误会提供键盘、系统窗、操作小窗或目标越界等原因。反复滚动到相同内容时终止本轮界面操作。
 
 **截图模型分工。** 用户在“设置 → 任务分工”选择文本小模型，并可单独指定截图服务标识与模型名称；留空时沿用文本模型。“服务标识”是聊天设置保存的服务名称，用来查找地址、协议与密钥；“模型名称”才是该服务接收的模型编号。分工配置由 Android 的 `SmallModel` 对象保存，引擎通过已认证的本机连接查询 `small-model`；模型不能通过工具参数修改配置。它对文字会话和语音会话中调用的截图工具都生效。
 

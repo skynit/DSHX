@@ -23,6 +23,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -52,13 +53,16 @@ internal class PhoneDevice private constructor(private val context: Context) {
     val files = PhoneFiles(context)
     private var activity = WeakReference<Activity>(null)
     private var overlay: TextView? = null
+    private var overlayManager: WindowManager? = null
+    private var overlayService: PhoneService? = null
     private var torch: String? = null
     private val main = Handler(Looper.getMainLooper())
     private var overlayOwner: (() -> Boolean)? = null
     private var torchOwner: (() -> Boolean)? = null
     private val watcher = object : Runnable {
         override fun run() {
-            if (overlay != null && !runCatching { overlayOwner?.invoke() == true }.getOrDefault(false)) hideOverlay()
+            if (overlay != null && (!runCatching { overlayOwner?.invoke() == true }.getOrDefault(false) ||
+                    overlayService?.let { it !== PhoneService.current } == true)) hideOverlay()
             if (torch != null && !runCatching { torchOwner?.invoke() == true }.getOrDefault(false)) stopTorch()
             if (overlay != null || torch != null) main.postDelayed(this, 250)
         }
@@ -79,7 +83,17 @@ internal class PhoneDevice private constructor(private val context: Context) {
     }
 
     fun reset() { hideOverlay(); stopTorch() }
-    private fun hideOverlay() { overlay?.let { runCatching { context.getSystemService(WindowManager::class.java).removeViewImmediate(it) } }; overlay = null }
+    internal fun hideOverlay() {
+        overlay?.let { runCatching { overlayManager?.removeViewImmediate(it) } }
+        overlay = null
+        overlayManager = null
+        overlayService = null
+    }
+
+    internal fun ownsOverlay(id: Int): Boolean {
+        val node = overlay?.createAccessibilityNodeInfo() ?: return false
+        return try { node.windowId == id } finally { node.recycle() }
+    }
     private fun stopTorch() { torch?.let { runCatching { context.getSystemService(CameraManager::class.java).setTorchMode(it, false) } }; torch = null }
 
     fun permission(name: String): Boolean = context.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
@@ -98,6 +112,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
     fun validate(method: String, args: JSONObject) {
         val required = when (method) {
             "read_file", "export" -> setOf("path")
+            "export_session_file" -> setOf("id")
             "notify" -> setOf("title", "text")
             "toast", "overlay" -> setOf("text")
             "ask" -> setOf("question", "options")
@@ -139,6 +154,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
             if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank() || uri.userInfo != null) invalid()
         }
         if (method == "ask" && args.getString("question").isBlank()) invalid()
+        if (method == "export_session_file" && !PhoneFiles.validExportId(args.getString("id"))) invalid()
     }
 
     /** 从 PhoneControl 的主线程任务进入；不会在此自动弹系统权限请求。 */
@@ -175,7 +191,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
             "overlay" -> showOverlay(args.getString("text"), ::current, dispatch).also { overlayOwner = live; watch() }
             "sensors" -> sensors()
             "torch" -> torch(args.getBoolean("on"), ::current, dispatch).also { torchOwner = live; watch() }
-            "read_file", "export" -> return files.execute(method, args, ::current, dispatch, finish)
+            "read_file", "export", "export_session_file" -> return files.execute(method, args, ::current, dispatch, finish)
             "location" -> return location(args.optBoolean("fresh", false), ::current, dispatch, finish)
             "sensor" -> return sensor(args.getString("name"), ::current, dispatch, finish)
             "ask" -> return ask(args, ::current, dispatch, finish)
@@ -242,18 +258,32 @@ internal class PhoneDevice private constructor(private val context: Context) {
     }
 
     private fun showOverlay(text: String, check: () -> Unit, dispatch: () -> Unit): JSONObject {
-        if (!Settings.canDrawOverlays(context)) throw PhoneFailure("permission_required", "请在 DSHX 设置中允许悬浮提示")
-        check(); dispatch()
+        val service = PhoneService.current
+        if (text.isNotEmpty() && service == null && !Settings.canDrawOverlays(context))
+            throw PhoneFailure("permission_required", "请连接无障碍服务或允许悬浮提示")
+        check()
+        dispatch()
         if (text.isEmpty()) { hideOverlay(); return PhoneControl.success().put("visible", false) }
-        val manager = context.getSystemService(WindowManager::class.java)
+        if (overlayService !== service) hideOverlay()
+        val manager = (service ?: context).getSystemService(WindowManager::class.java)
         val view = overlay ?: TextView(context).apply {
             setTextColor(Color.WHITE); setBackgroundColor(0xE6202220.toInt()); textSize = 14f; setPadding(24, 16, 24, 16)
             maxLines = 6; maxWidth = (context.resources.displayMetrics.widthPixels * 0.85).toInt()
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }.also {
             val layout = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 100 }
-            manager.addView(it, layout); overlay = it
+                if (service != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = 100
+                if (service == null && Build.VERSION.SDK_INT >= 31)
+                    alpha = context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch.coerceIn(0f, 0.8f)
+            }
+            manager.addView(it, layout)
+            overlayManager = manager
+            overlayService = service
+            overlay = it
         }
         view.text = text
         return PhoneControl.success().put("visible", true)
@@ -350,7 +380,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
     companion object {
         fun capability(method: String, args: JSONObject): String? = when (method) {
             "clipboard" -> "clipboard"
-            "read_file", "export" -> "files"
+            "read_file", "export", "export_session_file" -> "files"
             "share" -> if (args.has("path")) "files" else null
             "location" -> "location"
             "sensors", "sensor" -> "sensors"
@@ -358,7 +388,7 @@ internal class PhoneDevice private constructor(private val context: Context) {
             "overlay" -> "overlay"
             else -> null
         }
-        val methods = setOf("device", "clipboard", "read_file", "export", "notify", "toast", "ask", "vibrate", "share", "open_url", "overlay", "location", "sensors", "sensor", "torch")
+        val methods = setOf("device", "clipboard", "read_file", "export", "export_session_file", "notify", "toast", "ask", "vibrate", "share", "open_url", "overlay", "location", "sensors", "sensor", "torch")
         val permissions = listOf("clipboard", "files", "location", "sensors", "torch", "overlay")
         private val sensorTypes = linkedMapOf("light" to Sensor.TYPE_LIGHT, "accel" to Sensor.TYPE_ACCELEROMETER, "gyro" to Sensor.TYPE_GYROSCOPE,
             "magnet" to Sensor.TYPE_MAGNETIC_FIELD, "pressure" to Sensor.TYPE_PRESSURE, "proximity" to Sensor.TYPE_PROXIMITY,

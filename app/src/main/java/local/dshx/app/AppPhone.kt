@@ -3,6 +3,7 @@ package local.dshx.app
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.PowerManager
+import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
 
 /** 网页运行环境所需的手机接口；DSHX 额外保留聊天任务优先的检查。 */
@@ -30,6 +31,9 @@ interface PhoneEvents {
     fun phoneChanged()
     fun phoneStopped()
     fun ownsPhoneWindow(id: Int): Boolean = false
+    fun ownsPassThroughWindow(id: Int): Boolean = false
+    fun guardedPhoneSave(node: AccessibilityNodeInfo): Boolean = false
+    fun verifyPhoneSave(nodes: List<AccessibilityNodeInfo>, args: JSONObject) {}
     fun closePhoneWindow() {}
 }
 
