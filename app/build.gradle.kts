@@ -44,6 +44,7 @@ android {
         enableV3Signing = true
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    packaging { jniLibs { useLegacyPackaging = true } }
     androidResources { noCompress += "zip" }
     lint { disable += "ExpiredTargetSdkVersion" }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
