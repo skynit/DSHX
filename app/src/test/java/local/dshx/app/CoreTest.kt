@@ -46,7 +46,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.zip.CRC32
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -4441,9 +4445,13 @@ class CoreTest {
 
     private fun archive(files: Map<String, ByteArray> = contents): ByteArray {
         val output = ByteArrayOutputStream()
-        ZipOutputStream(output).use { zip ->
+        ZipOutputStream(XZOutputStream(output, LZMA2Options(0))).use { zip ->
             files.forEach { (name, bytes) ->
-                zip.putNextEntry(ZipEntry(name))
+                zip.putNextEntry(ZipEntry(name).apply {
+                    method = ZipEntry.STORED
+                    size = bytes.size.toLong()
+                    crc = CRC32().apply { update(bytes) }.value
+                })
                 zip.write(bytes)
                 zip.closeEntry()
             }
@@ -4459,7 +4467,7 @@ class CoreTest {
 
     private fun hash(bytes: ByteArray) = CoreStore.sha256(ByteArrayInputStream(bytes))
     private fun install(store: CoreStore, zip: ByteArray, manifest: CoreStore.Manifest = manifest(zip)) =
-        store.install(manifest, { ByteArrayInputStream(zip) }, Long.MAX_VALUE, { false }, { _, _ -> })
+        store.install(manifest, { ByteArrayInputStream(zip) }, { Long.MAX_VALUE }, { false }, { _, _ -> })
 
     @Test fun installsVerifiedFilesAndMarksOnlyCompleteCore() {
         assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hash(byteArrayOf()))
@@ -4483,7 +4491,7 @@ class CoreTest {
         val store = CoreStore(folder.root)
         val zip = archive()
         val installed = install(store, zip)
-        assertEquals(installed, store.install(manifest(zip), { error("must not open") }, 0, { false }, { _, _ -> }))
+        assertEquals(installed, store.install(manifest(zip), { error("must not open") }, { 0 }, { false }, { _, _ -> }))
     }
 
     @Test fun normalStartupReusesTheInstallReceiptWithoutScanningTheInventory() {
@@ -4647,6 +4655,18 @@ class CoreTest {
         assertFalse(File(folder.root, "test-1").exists())
     }
 
+    @Test fun rejectsInvalidXzWithoutActivating() {
+        val store = CoreStore(folder.root)
+        val complete = archive()
+        for (bad in listOf("invalid XZ stream".toByteArray(), complete.copyOf(complete.size - 1))) {
+            val metadata = manifest(bad)
+            assertThrows(java.io.IOException::class.java) { install(store, bad, metadata) }
+            assertNull(store.installed(metadata))
+            assertFalse(File(folder.root, ".archive").exists())
+            assertFalse(File(folder.root, ".install").exists())
+        }
+    }
+
     @Test fun rejectsChangedFileEvenIfArchiveHashMatches() {
         val good = archive()
         val bad = archive(contents + ("bin/node" to "evil".toByteArray()))
@@ -4688,8 +4708,14 @@ class CoreTest {
 
     @Test fun refusesInsufficientSpaceBeforeOpeningArchive() {
         val metadata = manifest(archive())
+        val staging = folder.newFolder(".install")
+        val archive = folder.newFile(".archive")
         assertThrows(IllegalArgumentException::class.java) {
-            CoreStore(folder.root).install(metadata, { error("must not open") }, 0, { false }, { _, _ -> })
+            CoreStore(folder.root).install(metadata, { error("must not open") }, {
+                assertFalse(staging.exists())
+                assertFalse(archive.exists())
+                0
+            }, { false }, { _, _ -> })
         }
     }
 
@@ -4700,7 +4726,7 @@ class CoreTest {
         val workspace = File(folder.root, "workspace").apply { mkdir() }
         File(workspace, "notes.md").writeText("keep")
         assertThrows(InterruptedException::class.java) {
-            store.install(manifest(zip, version = "test-2"), { ByteArrayInputStream(zip) }, Long.MAX_VALUE, { true }, { _, _ -> })
+            store.install(manifest(zip, version = "test-2"), { ByteArrayInputStream(zip) }, { Long.MAX_VALUE }, { true }, { _, _ -> })
         }
         assertNotNull(store.current(manifest(zip)))
         assertTrue(old.exists())
@@ -4719,7 +4745,7 @@ class CoreTest {
                 get() { scans++; return metadata.entries.values }
         }
         var done = 0L
-        CoreStore(folder.root).install(metadata.copy(entries = entries), { ByteArrayInputStream(zip) }, Long.MAX_VALUE, { false }) { current, total ->
+        CoreStore(folder.root).install(metadata.copy(entries = entries), { ByteArrayInputStream(zip) }, { Long.MAX_VALUE }, { false }) { current, total ->
             assertTrue(current >= done)
             assertEquals(expectedTotal, total)
             done = current
@@ -6651,10 +6677,13 @@ class CoreTest {
             "lib/node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml",
             "lib/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml",
         )
-        java.util.zip.ZipInputStream(context.assets.open("core.zip")).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (entry.name in paths) sources[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
+        context.assets.open(CoreStore.ARCHIVE_ASSET).use { source ->
+            ZipInputStream(CoreStore.decodeArchive(source).buffered()).use { archive ->
+                while (true) {
+                    val entry = archive.nextEntry ?: break
+                    if (entry.name in paths) sources[entry.name] = archive.readBytes().toString(Charsets.UTF_8)
+                    if (sources.size == paths.size) break
+                }
             }
         }
         assertEquals(paths, sources.keys)

@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -123,7 +124,8 @@ def build(abi):
     subprocess.run(["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=SOURCE, check=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         debs = list(pool.map(download, packages.values()))
-    with tempfile.TemporaryDirectory(prefix="dshx-", dir=CACHE) as temporary:
+    with (tempfile.TemporaryDirectory(prefix="dshx-", dir=CACHE) as temporary,
+          tempfile.TemporaryDirectory(prefix=".core-", dir=ASSETS) as output_dir):
         temp = Path(temporary)
         unpacked = temp / "packages"
         for deb in debs:
@@ -580,8 +582,9 @@ def build(abi):
                             raise ValueError("ELF is not aligned for 16 KB pages: " + relative)
                         elf.append(relative)
         files = {}
-        archive = ASSETS / "core.zip"
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+        # XZ compresses across file boundaries. The inner ZIP retains paths and CRCs.
+        inner = temp / "core.zip"
+        with zipfile.ZipFile(inner, "w") as output:
             for file in sorted(bundle.rglob("*")):
                 if not file.is_file():
                     continue
@@ -590,9 +593,12 @@ def build(abi):
                 files[path] = {"size": file.stat().st_size, "sha256": digest(file), "executable": executable}
                 entry = zipfile.ZipInfo(path, date_time=(2026, 10, 21, 0, 0, 0))
                 entry.external_attr = (0o100700 if executable else 0o100600) << 16
-                entry.compress_type = zipfile.ZIP_DEFLATED
                 with file.open("rb") as source, output.open(entry, "w") as target:
                     shutil.copyfileobj(source, target)
+        staged = Path(output_dir)
+        archive = staged / "core.zip.xz"
+        with inner.open("rb") as source, lzma.open(archive, "wb", preset=6) as output:
+            shutil.copyfileobj(source, output)
         manifest = {
             "format": 1, "version": "dsh-0.2.1-rc.2-a2-" + abi,
             "abi": abi, "sha256": digest(archive), "archiveSize": archive.stat().st_size,
@@ -605,12 +611,15 @@ def build(abi):
             "termuxLockSha256": digest(SOURCE / "termux.lock.json"),
             "patches": patches, "elf16k": elf, "excludedNative": excluded_native, "files": files,
         }
-        (ASSETS / "core.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        (staged / "core.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
         info = {key: manifest[key] for key in ("dsh", "node", "abi")}
         info["unpackedSize"] = sum(item["size"] for item in files.values())
-        (ASSETS / "core-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+        (staged / "core-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+        for file in staged.iterdir():
+            file.replace(ASSETS / file.name)
+        (ASSETS / "core.zip").unlink(missing_ok=True)
         # Retain each ABI's archive locally, without putting build outputs in Git.
-        shutil.copy2(archive, CACHE / (abi + ".zip"))
+        shutil.copy2(ASSETS / archive.name, CACHE / (abi + ".zip.xz"))
         shutil.copy2(ASSETS / "core.json", CACHE / (abi + ".json"))
         shutil.copy2(ASSETS / "core-info.json", CACHE / (abi + "-info.json"))
         print(json.dumps({key: value for key, value in manifest.items() if key != "files"}, ensure_ascii=False, indent=2))

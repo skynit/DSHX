@@ -1,4 +1,7 @@
+import groovy.json.JsonSlurper
 import java.io.File
+import java.io.OutputStream
+import java.security.DigestInputStream
 import java.security.MessageDigest
 
 plugins {
@@ -43,9 +46,12 @@ android {
         enableV2Signing = true
         enableV3Signing = true
     }
+    buildTypes.getByName("release") {
+        signingConfig = signingConfigs.getByName("debug")
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
     packaging { jniLibs { useLegacyPackaging = true } }
-    androidResources { noCompress += "zip" }
+    androidResources { noCompress += listOf("zip", "xz") }
     lint { disable += "ExpiredTargetSdkVersion" }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
 }
@@ -104,6 +110,7 @@ dependencies {
     implementation(chatQuicLibrary)
     implementation("io.github.reandroid:ARSCLib:1.4.0")
     implementation("com.android.tools.build:apksig:8.5.2")
+    implementation("org.tukaani:xz:1.10")
     implementation(files("libs/sherpa-onnx-1.13.2.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
@@ -131,6 +138,7 @@ val prepareMicroApk by tasks.registering(Copy::class) {
 android.sourceSets.getByName("main").assets.srcDir(microAssets)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(prepareMicroApk) }
 
+val runtimeAbi = android.defaultConfig.ndk.abiFilters.single()
 tasks.matching { it.name == "preBuild" }.configureEach {
     doFirst {
         val voiceRuntime = file("libs/sherpa-onnx-1.13.2.aar")
@@ -140,8 +148,24 @@ tasks.matching { it.name == "preBuild" }.configureEach {
         val runtimeHash = MessageDigest.getInstance("SHA-256").digest(voiceRuntime.readBytes())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         check(runtimeHash == "9b2a290b8c7f31bd0aba35abb4628e87fe8d0eb71796a98aa12f3acd089ceaed") { "语音运行库校验失败，请重新准备依赖。" }
-        check(listOf("core.zip", "core.json", "core-info.json").all { file("src/main/assets/$it").isFile }) {
-            "缺少真实运行环境，请先执行 python3 tools/core.py build --abi arm64-v8a"
+        val assets = file("src/main/assets")
+        val archive = assets.resolve("core.zip.xz")
+        val manifestFile = assets.resolve("core.json")
+        val infoFile = assets.resolve("core-info.json")
+        val rebuild = "请重新执行 python3 tools/core.py build --abi $runtimeAbi"
+        check(!assets.resolve("core.zip").exists() && listOf(archive, manifestFile, infoFile).all { it.isFile }) {
+            "运行包资源缺失或仍包含旧版压缩包。$rebuild"
+        }
+        val manifest = JsonSlurper().parse(manifestFile) as Map<*, *>
+        val info = JsonSlurper().parse(infoFile) as Map<*, *>
+        check(manifest["abi"] == runtimeAbi && info["abi"] == runtimeAbi &&
+            (manifest["archiveSize"] as? Number)?.toLong() == archive.length()) {
+            "运行包架构或大小与清单不符。$rebuild"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(archive.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
+        check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == manifest["sha256"]) {
+            "运行包内容与清单不符。$rebuild"
         }
     }
 }

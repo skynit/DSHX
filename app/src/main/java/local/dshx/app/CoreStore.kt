@@ -1,6 +1,7 @@
 package local.dshx.app
 
 import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.IOException
@@ -112,7 +113,7 @@ class CoreStore(private val root: File) {
     fun install(
         manifest: Manifest,
         archive: () -> InputStream,
-        available: Long,
+        available: () -> Long,
         cancelled: () -> Boolean,
         progress: (Long, Long) -> Unit
     ): File {
@@ -120,17 +121,17 @@ class CoreStore(private val root: File) {
         root.mkdirs()
         current(manifest, cancelled)?.let { return it }
         val totalSize = manifest.totalSize
-        require(available >= totalSize + manifest.archiveSize + 32L * 1024 * 1024) { "空间不足，请释放空间后重试" }
         val staging = File(root, ".install")
-        val zip = File(root, ".archive")
+        val compressed = File(root, ".archive")
         remove(staging)
-        remove(zip)
+        remove(compressed)
+        require(available() >= totalSize + manifest.archiveSize + 32L * 1024 * 1024) { "空间不足，请释放空间后重试" }
         Files.createDirectory(staging.toPath())
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
             archive().use { input ->
-                zip.outputStream().use { output ->
+                compressed.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         checkCancel(cancelled)
@@ -147,36 +148,44 @@ class CoreStore(private val root: File) {
             require(copied == manifest.archiveSize && digest.digest().hex() == manifest.archiveHash) { "运行环境压缩包校验失败" }
             val seen = mutableSetOf<String>()
             var total = 0L
-            ZipInputStream(zip.inputStream().buffered()).use { input ->
-                while (true) {
-                    checkCancel(cancelled)
-                    val item = input.nextEntry ?: break
-                    require(!item.isDirectory) { "运行环境包含未登记目录" }
-                    val entry = manifest.entries[item.name] ?: error("运行环境包含未登记文件")
-                    require(seen.add(item.name)) { "运行环境包含重复文件" }
-                    val file = target(staging, item.name)
-                    file.parentFile!!.mkdirs()
-                    val hash = MessageDigest.getInstance("SHA-256")
-                    var size = 0L
-                    file.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            checkCancel(cancelled)
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            size += count
-                            require(size <= entry.size) { "运行环境文件大小超限" }
-                            output.write(buffer, 0, count)
-                            hash.update(buffer, 0, count)
+            compressed.inputStream().buffered().use { source ->
+                val decoded = decodeArchive(source)
+                ZipInputStream(decoded.buffered()).use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        checkCancel(cancelled)
+                        val item = input.nextEntry ?: break
+                        require(!item.isDirectory) { "运行环境包含未登记目录" }
+                        val entry = manifest.entries[item.name] ?: error("运行环境包含未登记文件")
+                        require(seen.add(item.name)) { "运行环境包含重复文件" }
+                        val file = target(staging, item.name)
+                        file.parentFile!!.mkdirs()
+                        val hash = MessageDigest.getInstance("SHA-256")
+                        var size = 0L
+                        file.outputStream().use { output ->
+                            while (true) {
+                                checkCancel(cancelled)
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                size += count
+                                require(size <= entry.size) { "运行环境文件大小超限" }
+                                output.write(buffer, 0, count)
+                                hash.update(buffer, 0, count)
+                            }
+                            // Verify while extracting. Publish the install receipt
+                            // only after every entry succeeds; normal launches reuse it.
                         }
-                        // Verify while extracting. Publish the install receipt
-                        // only after every entry succeeds; normal launches reuse it.
+                        require(size == entry.size && hash.digest().hex() == entry.hash) { "运行环境文件校验失败" }
+                        check(file.setReadable(true, true) && file.setWritable(true, true)) { "无法设置运行环境权限" }
+                        if (entry.executable) check(file.setExecutable(true, true)) { "无法设置执行权限" }
+                        total += size
+                        progress(total, totalSize)
                     }
-                    require(size == entry.size && hash.digest().hex() == entry.hash) { "运行环境文件校验失败" }
-                    check(file.setReadable(true, true) && file.setWritable(true, true)) { "无法设置运行环境权限" }
-                    if (entry.executable) check(file.setExecutable(true, true)) { "无法设置执行权限" }
-                    total += size
-                    progress(total, totalSize)
+                    // ZIP stops at its index. Read through the end of XZ to check its footer.
+                    while (true) {
+                        checkCancel(cancelled)
+                        if (decoded.read(buffer) < 0) break
+                    }
                 }
             }
             require(seen == manifest.entries.keys) { "运行环境缺少文件" }
@@ -193,7 +202,7 @@ class CoreStore(private val root: File) {
             return destination
         } finally {
             remove(staging)
-            remove(zip)
+            remove(compressed)
         }
     }
 
@@ -228,6 +237,10 @@ class CoreStore(private val root: File) {
     }
 
     companion object {
+        const val ARCHIVE_ASSET = "core.zip.xz"
+
+        internal fun decodeArchive(input: InputStream) = XZInputStream(input, 16 * 1024)
+
         private val startupFiles = listOf(
             "bin/node", "bin/dsh", "bin/npm", "bin/pnpm", "bin/git", "libexec/git-core/git-remote-http", "libexec/git-core/git-remote-https",
             "share/git-core/templates/info/exclude", "start.mjs", "plugins.mjs", "assistant.mjs", "hosting.mjs", "specimen.mjs", "specimen-store.mjs", "background.mjs", "apps.mjs",

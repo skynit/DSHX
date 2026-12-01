@@ -20,6 +20,8 @@ local.properties
 node_modules/
 core/cache/
 app/src/main/assets/core.zip
+app/src/main/assets/core.zip.xz
+app/src/main/assets/.core-*/
 app/src/main/assets/core.json
 app/src/main/assets/core-info.json
 app/libs/*.aar

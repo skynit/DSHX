@@ -355,7 +355,7 @@ class Engine(private val context: Context, private val worker: Executor = Execut
                 val store = CoreStore(root)
                 var lastProgress = 0L
                 if (recovery.needed) update(EngineState("正在恢复", "正在校验上次异常退出的运行环境", busy = true))
-                val core = (if (recovery.needed) null else store.installed(manifest, cancelled::get)) ?: store.install(manifest, { context.assets.open("core.zip") }, context.filesDir.usableSpace, cancelled::get) { done, total ->
+                val core = (if (recovery.needed) null else store.installed(manifest, cancelled::get)) ?: store.install(manifest, { context.assets.open(CoreStore.ARCHIVE_ASSET) }, { context.filesDir.usableSpace }, cancelled::get) { done, total ->
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastProgress >= 250 || done == total) {
                         lastProgress = now

@@ -42,17 +42,17 @@ HTTP 不提供传输保密性，也不能阻止网络中断或阻止新版信息
 
 本轮沿用开发机现有的 `~/.android/debug.keystore`，保证使用同一开发签名的现有应用能够覆盖升级。该文件需要由发布者妥善备份；其他机器默认生成的开发密钥不一定相同。首次安装含 OTA 功能的版本仍需用户手动安装，此后才有应用内检查入口。
 
-主应用调试构建显式启用 v1、v2、v3 三种 APK 签名，均使用上述同一密钥。v1 是在 ZIP 的 `META-INF` 中保存证书和逐文件签名的旧式 JAR 格式；v2 是 Android 7.0 起支持的整包签名；v3 在 Android 9 起增加签名轮换等信息。三者是同一安装包的不同验签格式，不是三个不同发布者。`release.py` 在准备和实际上传前均检查三种签名有效且证书与发布密钥一致，避免只验证 v2 就发布缺少兼容证书条目的安装包。
+主应用发布构建沿用调试构建的签名配置，使用上述同一密钥并启用 v1、v2、v3 三种 APK 签名。v1 是在 ZIP 的 `META-INF` 中保存证书和逐文件签名的旧式 JAR 格式。v2 是 Android 7.0 起支持的整包签名。v3 在 Android 9 起增加签名轮换等信息。`release.py` 在准备和实际上传前检查三种签名是否有效，并核对证书与发布密钥是否一致。
 
 每次发布先增加 `app/build.gradle.kts` 中的 `versionCode`，设置 `versionName`，完成定向验证后提交并推送到 `origin/master`。构建任务将当前提交、工作区是否干净和更新地址写入 APK 的 `assets/build-info.json`。发布脚本拒绝来自未提交工作区、未推送提交、错误架构或其他签名的 APK。
 
-提交并推送后重新构建，确保构建记录属于干净提交：
+提交并推送后重新构建，确保构建记录属于干净提交。使用发布构建的压缩设置：
 
 ```bash
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew :app:assembleDebug
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew :app:assembleRelease
 
 python3 tools/release.py prepare \
-  --apk app/build/outputs/apk/debug/app-debug.apk
+  --apk app/build/outputs/apk/release/app-release.apk
 
 # 将 5 换成这次 APK 的实际 versionCode。
 python3 tools/release.py publish --release build/ota/5
