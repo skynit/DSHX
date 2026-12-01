@@ -27,8 +27,8 @@ android {
         minSdk = 26
         targetSdk = 28
         testInstrumentationRunner = "local.dshx.app.ChatQuicInstrumentation"
-        versionCode = providers.gradleProperty("dshxVersionCode").orElse("12").get().toInt()
-        versionName = providers.gradleProperty("dshxVersionName").orElse("0.4.0").get()
+        versionCode = providers.gradleProperty("dshxVersionCode").orElse("13").get().toInt()
+        versionName = providers.gradleProperty("dshxVersionName").orElse("0.4.1").get()
         resValue("string", "update_url", updateUrl.get())
         val info = file("src/main/assets/core-info.json")
         val abi = providers.gradleProperty("dshxAbi").orNull
