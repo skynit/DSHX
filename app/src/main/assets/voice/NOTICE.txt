@@ -12,6 +12,10 @@ Silero VAD, https://github.com/snakers4/silero-vad
   Bundled ONNX export from the sherpa-onnx asr-models release, SHA-256
   9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6.
   MIT; see licenses/silero-vad-LICENSE.txt.
+Zipformer CTC Small Chinese, optional int8 ONNX and token files from
+  https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16
+  revision 220fccc064f49a904d0db9500e4d7e50a9da2490; see models.json for hashes.
+  Model card declares Apache-2.0; see licenses/sherpa-onnx-LICENSE.txt.
 SenseVoiceSmall, https://huggingface.co/FunAudioLLM/SenseVoiceSmall
   Upstream model card declares Apache-2.0; license terms are also provided in
   licenses/sherpa-onnx-LICENSE.txt. Optional int8 ONNX and token files are from

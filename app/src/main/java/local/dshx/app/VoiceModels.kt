@@ -23,6 +23,12 @@ class VoiceModels(private val context: Context) {
         File(root, "wake-20251220-1/silero_vad.onnx").delete()
     }
 
+    fun recognition(): String {
+        val saved = context.getSharedPreferences("voice", Context.MODE_PRIVATE).getString("recognition", null)
+        // 旧版本默认使用多语种，可能已下载但从未显式保存过选项。
+        return saved?.takeIf { it in recognitionOptions } ?: if (ready("speech")) "local" else "mandarin"
+    }
+
     fun directory(name: String): File = File(root, "$name-${catalog.getJSONObject(name).getString("version")}")
 
     fun ready(name: String): Boolean = runCatching {
@@ -50,7 +56,7 @@ class VoiceModels(private val context: Context) {
         // Preserve Android's low-memory reserve; this is admission control, not a reservation.
         // Qwen3 f16 KV is 112 KiB per token on this model (448 MiB / 4096).
         val minimum = when (name) {
-            "speech" -> 512L * 1024 * 1024
+            "speech", "mandarin" -> 512L * 1024 * 1024
             "local" -> 700L * 1024 * 1024 + (contextTokens.coerceIn(512, 4096) - 512L) * 112 * 1024
             else -> error("未知模型类型")
         }
@@ -115,6 +121,15 @@ class VoiceModels(private val context: Context) {
     }
 
     companion object {
+        internal val recognitionOptions = mapOf("mandarin" to "本地普通话", "local" to "本地多语种", "system" to "系统识别")
+
+        internal fun speechModel(source: String): String? = when (source) {
+            "mandarin" -> "mandarin"
+            "local" -> "speech"
+            "system" -> null
+            else -> error("未知语音识别方式。")
+        }
+
         fun hash(file: File): String {
             val sha = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

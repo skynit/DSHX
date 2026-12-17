@@ -76,5 +76,30 @@
         "mirror": "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt"
       }
     ]
+  },
+  "mandarin": {
+    "version": "20250716-vad1",
+    "files": [
+      {
+        "name": "silero_vad.onnx",
+        "bytes": 643854,
+        "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+        "asset": "voice/vad/silero_vad.onnx"
+      },
+      {
+        "name": "model.int8.onnx",
+        "bytes": 62666860,
+        "sha256": "32e5f17cc9a77d480f8d94bda97b7cc7a40965b6651b35385813f561a74129c8",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16/resolve/220fccc064f49a904d0db9500e4d7e50a9da2490/model.int8.onnx",
+        "mirror": "https://hf-mirror.com/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16/resolve/220fccc064f49a904d0db9500e4d7e50a9da2490/model.int8.onnx"
+      },
+      {
+        "name": "tokens.txt",
+        "bytes": 13366,
+        "sha256": "6fed8c6c248516f38e7faa19404b57413e8ce259f1cbc1fa4aebc86eac32fdfd",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16/resolve/220fccc064f49a904d0db9500e4d7e50a9da2490/tokens.txt",
+        "mirror": "https://hf-mirror.com/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16/resolve/220fccc064f49a904d0db9500e4d7e50a9da2490/tokens.txt"
+      }
+    ]
   }
 }

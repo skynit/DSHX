@@ -12,6 +12,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OfflineZipformerCtcModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -23,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** 参考 sherpa-onnx v1.13.2 的 SherpaOnnxVadAsr：本机分段后进行整句识别。 */
-internal class LocalSpeech(private val context: Context, private val models: VoiceModels) : AutoCloseable {
+internal class LocalSpeech(private val context: Context, private val models: VoiceModels, private val model: String) : AutoCloseable {
     private var recognizer: OfflineRecognizer? = null
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -43,13 +44,13 @@ internal class LocalSpeech(private val context: Context, private val models: Voi
             if (stopped()) throw CancellationException()
             if (recognizer == null) {
                 state("正在加载本地识别")
-                models.verify("speech")
-                models.requireMemory("speech")
+                models.verify(model)
+                models.requireMemory(model)
                 if (stopped()) throw CancellationException()
-                recognizer = OfflineRecognizer(config = recognizerConfig(models.directory("speech")))
+                recognizer = OfflineRecognizer(config = recognizerConfig(models.directory(model), model))
             }
             if (stopped()) throw CancellationException()
-            val vad = Vad(config = vadConfig(File(models.directory("speech"), "silero_vad.onnx").path))
+            val vad = Vad(config = vadConfig(File(models.directory(model), "silero_vad.onnx").path, playback))
             try {
                 return record(vad, stopped, timeoutSeconds, allowEmpty, playback, filter, onAudio, onLevel, state)
             } finally { vad.release() }
@@ -97,10 +98,18 @@ internal class LocalSpeech(private val context: Context, private val models: Voi
                     }
                 } catch (error: Throwable) { if (!finished.get() && !cancelled()) failure.set(error) }
             }, "voice-record").apply { isDaemon = true; start() }
-            val history = AudioBuffer(RATE * 32)
+            // 检测到开口时只保存句首附近的声音，整句由 VAD 自己保留。
+            val history = AudioBuffer(RATE)
             val detector = object : Detector {
-                override fun accept(samples: FloatArray) { history.add(samples); vad.acceptWaveform(samples) }
-                override fun detected(): Boolean = vad.isSpeechDetected()
+                private var speaking = false
+                override fun accept(samples: FloatArray) {
+                    history.add(samples)
+                    vad.acceptWaveform(samples)
+                    val active = vad.isSpeechDetected()
+                    if (active && !speaking) history.mark()
+                    speaking = active
+                }
+                override fun detected(): Boolean = speaking
                 override fun take(): FloatArray? {
                     if (vad.empty()) return null
                     val segment = vad.front()
@@ -153,18 +162,25 @@ internal class LocalSpeech(private val context: Context, private val models: Voi
 
     internal class AudioBuffer(private val capacity: Int) {
         private val samples = FloatArray(capacity)
+        private val onset = FloatArray(capacity)
         private var count = 0
+        private var marked = 0
 
         fun add(frame: FloatArray) {
             for (sample in frame) { samples[count % capacity] = sample; count++ }
         }
 
+        fun mark() {
+            samples.copyInto(onset)
+            marked = count
+        }
+
         fun prepend(start: Int, speech: FloatArray): FloatArray {
-            val first = maxOf(0, start - RATE * 3 / 10, count - capacity)
-            if (first >= start || start > count) return speech
+            val first = maxOf(0, start - RATE * 3 / 10, marked - capacity)
+            if (first >= start || start > marked) return speech
             val prefix = start - first
             return FloatArray(prefix + speech.size).also { result ->
-                for (i in 0 until prefix) result[i] = samples[(first + i) % capacity]
+                for (i in 0 until prefix) result[i] = onset[(first + i) % capacity]
                 speech.copyInto(result, prefix)
             }
         }
@@ -173,18 +189,27 @@ internal class LocalSpeech(private val context: Context, private val models: Voi
     companion object {
         const val RATE = 16000
 
-        internal fun vadConfig(model: String) = VadModelConfig(
+        internal fun vadConfig(model: String, playback: Boolean = false) = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(model = model, threshold = 0.5f,
-                minSilenceDuration = 0.5f, minSpeechDuration = 0.25f, windowSize = 512, maxSpeechDuration = 60f),
+                // 正常提问允许句中换气和短指令，播报时沿用更保守的人声门槛并尽快确认插话。
+                minSilenceDuration = if (playback) 0.5f else 0.8f,
+                minSpeechDuration = if (playback) 0.25f else 0.16f, windowSize = 512, maxSpeechDuration = 60f),
             sampleRate = RATE, numThreads = 1, provider = "cpu",
         )
 
-        internal fun recognizerConfig(dir: File) = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
-            modelConfig = OfflineModelConfig(senseVoice = OfflineSenseVoiceModelConfig(
-                model = File(dir, "model.int8.onnx").path, language = "auto", useInverseTextNormalization = true,
-            ), tokens = File(dir, "tokens.txt").path, numThreads = 2, provider = "cpu", modelType = "sense_voice"),
-        )
+        internal fun recognizerConfig(dir: File, model: String): OfflineRecognizerConfig {
+            val path = File(dir, "model.int8.onnx").path
+            val tokens = File(dir, "tokens.txt").path
+            val config = when (model) {
+                "mandarin" -> OfflineModelConfig(zipformerCtc = OfflineZipformerCtcModelConfig(model = path),
+                    tokens = tokens, numThreads = 2, provider = "cpu", modelType = "zipformer2_ctc")
+                "speech" -> OfflineModelConfig(senseVoice = OfflineSenseVoiceModelConfig(
+                    model = path, language = "auto", useInverseTextNormalization = true,
+                ), tokens = tokens, numThreads = 2, provider = "cpu", modelType = "sense_voice")
+                else -> error("未知语音识别模型。")
+            }
+            return OfflineRecognizerConfig(featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80), modelConfig = config)
+        }
 
         internal fun collect(detector: Detector, read: () -> FloatArray, decode: (FloatArray) -> String,
                              cancelled: () -> Boolean, timeoutSeconds: Int, allowEmpty: Boolean,

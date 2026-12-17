@@ -27,7 +27,7 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
         val draft: String = "", val session: String? = null, val error: String? = null,
         val turns: List<Turn> = emptyList(),
         val speechAvailable: Boolean = false, val localReady: Boolean = false,
-        val recognition: String = "local", val speechReady: Boolean = false,
+        val recognition: String = "mandarin",
         val smallModel: SmallModel.Settings = SmallModel.Settings(), val smallReady: Boolean = false,
         val customModel: String = "",
         val output: VoiceOutput.Settings = VoiceOutput.Settings(),
@@ -35,6 +35,9 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
         val canInterrupt: Boolean = false,
         val autoInterrupt: Boolean = false,
     ) {
+        val speechModel get() = VoiceModels.speechModel(recognition)
+        val speechReady get() = speechModel != null && speechAvailable
+
         internal fun inputStatus(status: String): State = copy(status = status, phase = when {
             status == "正在听" -> Phase.Listening
             status == "正在识别" -> Phase.Recognizing
@@ -56,8 +59,8 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
     private val preferences = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
     val models = VoiceModels(context)
     val smallModel = SmallModel(context)
-    @Volatile var state = State(speechAvailable = speechAvailable(), recognition = VoiceInput.source(context),
-        speechReady = models.ready("speech"), localReady = models.ready("local"),
+    @Volatile var state = State(speechAvailable = speechAvailable(), recognition = models.recognition(),
+        localReady = models.ready("local"),
         output = VoiceOutput.settings(context),
         smallModel = smallModel.settings(), smallReady = smallReady(smallModel.settings()), customModel = smallModel.name())
         private set
@@ -162,25 +165,26 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
     }
 
     fun refreshSpeech() {
-        val available = speechAvailable()
-        val ready = models.ready("speech")
-        val source = VoiceInput.source(context)
-        if (available != state.speechAvailable || ready != state.speechReady || source != state.recognition) {
-            update(state.copy(speechAvailable = available, speechReady = ready, recognition = source))
+        val source = models.recognition()
+        val available = speechAvailable(source)
+        if (available != state.speechAvailable || source != state.recognition) {
+            update(state.copy(speechAvailable = available, recognition = source))
         }
     }
 
-    private fun speechAvailable(): Boolean = if (VoiceInput.source(context) == "local") models.ready("speech") else VoiceInput.available(context)
+    private fun speechAvailable(source: String = models.recognition()): Boolean =
+        VoiceModels.speechModel(source)?.let(models::ready) ?: VoiceInput.available(context)
 
     fun saveRecognition(source: String) {
         check(!state.active) { "请先停止语音再修改识别方式。" }
-        require(source in setOf("local", "system")) { "未知语音识别方式。" }
+        require(source in VoiceModels.recognitionOptions) { "未知语音识别方式。" }
         check(preferences.edit().putString("recognition", source).commit()) { "语音设置保存失败，请重试。" }
-        update(state.copy(recognition = source, speechAvailable = speechAvailable(), error = null))
+        update(state.copy(recognition = source, speechAvailable = speechAvailable(source), error = null))
     }
 
     fun download(name: String = "local") {
         require(name in setOf("local", "speech"))
+        val target = if (name == "speech") (state.speechModel ?: return) else name
         if (state.active) return
         val current = ++version
         val cancel = AtomicBoolean(false); stopped = cancel
@@ -189,14 +193,14 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
         worker.execute {
             try {
                 var last = 0L
-                models.install(name, mirror, cancel::get) { done, total ->
+                models.install(target, mirror, cancel::get) { done, total ->
                     val now = System.nanoTime()
                     if (now - last > 250_000_000 || done == total) {
                         last = now
                         publish(current) { it.copy(status = "正在下载$label ${done * 100 / total}%") }
                     }
                 }
-                publish(current) { it.copy(status = "${label}已就绪", speechReady = models.ready("speech"), speechAvailable = speechAvailable(),
+                publish(current) { it.copy(status = "${label}已就绪", speechAvailable = speechAvailable(),
                     localReady = models.ready("local"), smallReady = smallReady(it.smallModel)) }
             } catch (error: Throwable) { failed(current, cancel, error) }
             finally { publish(current) { it.copy(active = false, downloading = false) } }
@@ -211,7 +215,7 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
             update(state.copy(error = "请先启动 dsh，再使用语音对话。")); return
         }
         if (mode != "send" && !state.speechAvailable) {
-            update(state.copy(error = if (state.recognition == "local") "请先在语音设置中下载本地识别模型。"
+            update(state.copy(error = if (state.speechModel != null) "请先在语音设置中下载本地识别模型。"
                 else "手机没有可用的系统语音识别服务，请在系统语音设置中安装或启用。")); return
         }
         val text = state.draft.trim()

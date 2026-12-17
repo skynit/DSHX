@@ -3127,7 +3127,8 @@ class CoreTest {
         val engine = Engine(context)
         ReflectionHelpers.setField(engine, "state", EngineState(url = "http://127.0.0.1:3080/"))
         val voice = VoiceControl(context, engine)
-        assertEquals("local", voice.state.recognition)
+        assertEquals("mandarin", voice.state.recognition)
+        assertEquals("mandarin", voice.state.speechModel)
         assertFalse(voice.state.speechReady)
         for (mode in listOf("input", "talk", "wake")) {
             voice.start(mode)
@@ -3135,7 +3136,7 @@ class CoreTest {
             assertEquals("请先在语音设置中下载本地识别模型。", voice.state.error)
         }
         voice.saveRecognition("system")
-        assertEquals("system", VoiceInput.source(context))
+        assertEquals("system", voice.models.recognition())
         assertEquals("system", VoiceControl(context, engine).state.recognition)
         enableSystemSpeech()
         voice.refreshSpeech()
@@ -3145,7 +3146,45 @@ class CoreTest {
         assertThrows(IllegalArgumentException::class.java) { voice.saveRecognition("unknown") }
         ReflectionHelpers.setField(voice, "state", voice.state.copy(active = true))
         assertThrows(IllegalStateException::class.java) { voice.saveRecognition("system") }
-        assertEquals("local", VoiceInput.source(context))
+        assertEquals("local", voice.models.recognition())
+    }
+
+    @Test fun voiceLocalUpgradeKeepsInstalledModelAndChecksOnlyTheSelectedDownload() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("voice", 0)
+        preferences.edit().clear().commit()
+        val context = object : ContextWrapper(app) { override fun getFilesDir() = folder.root }
+        val models = VoiceModels(context)
+        val catalog = JSONObject(app.assets.open("voice/models.json").bufferedReader().use { it.readText() })
+        fun install(name: String) {
+            val dir = models.directory(name).apply { mkdirs() }
+            val files = catalog.getJSONObject(name).getJSONArray("files")
+            for (index in 0 until files.length()) {
+                val file = files.getJSONObject(index)
+                java.io.RandomAccessFile(File(dir, file.getString("name")), "rw").use { it.setLength(file.getLong("bytes")) }
+            }
+            File(dir, "ready").createNewFile()
+        }
+        install("speech")
+        val voice = VoiceControl(context, Engine(context))
+        assertEquals("local", voice.state.recognition)
+        assertEquals("speech", voice.state.speechModel)
+        assertTrue(voice.state.speechReady)
+        voice.saveRecognition("mandarin")
+        assertFalse(voice.state.speechAvailable)
+        install("mandarin")
+        voice.refreshSpeech()
+        assertTrue(voice.state.speechReady)
+        assertEquals("mandarin", VoiceModels(context).recognition())
+        File(models.directory("mandarin"), "tokens.txt").delete()
+        voice.refreshSpeech()
+        assertFalse(voice.state.speechReady)
+        assertEquals("mandarin", voice.state.recognition)
+        voice.saveRecognition("local")
+        assertTrue(voice.state.speechAvailable)
+        voice.saveRecognition("system")
+        assertNull(voice.state.speechModel)
+        assertEquals("system", VoiceModels(context).recognition())
     }
 
     private class SpeechDetector : LocalSpeech.Detector {
@@ -3268,11 +3307,29 @@ class CoreTest {
             assertTrue(model.getString("url").contains("2365baeacb507f821a0c8120fcee3d484dba7a07"))
             assertEquals(64, model.getString("sha256").length)
         }
+        val lite = catalog.getJSONObject("mandarin").getJSONArray("files")
+        assertEquals(3, lite.length())
+        assertEquals(vad.getString("sha256"), lite.getJSONObject(0).getString("sha256"))
+        assertTrue((1..2).sumOf { lite.getJSONObject(it).getLong("bytes") } < 60L * 1024 * 1024)
+        for (i in 1..2) {
+            val file = lite.getJSONObject(i)
+            assertTrue(file.getString("url").contains("220fccc064f49a904d0db9500e4d7e50a9da2490"))
+            assertEquals(64, file.getString("sha256").length)
+        }
         val config = LocalSpeech.vadConfig("/models/vad.onnx")
         assertEquals(16000, config.sampleRate)
         assertEquals(512, config.sileroVadModelConfig.windowSize)
-        assertEquals(0.5f, config.sileroVadModelConfig.minSilenceDuration, 0f)
-        val asr = LocalSpeech.recognizerConfig(File("/models"))
+        assertEquals(0.8f, config.sileroVadModelConfig.minSilenceDuration, 0f)
+        assertEquals(0.16f, config.sileroVadModelConfig.minSpeechDuration, 0f)
+        val monitor = LocalSpeech.vadConfig("/models/vad.onnx", playback = true).sileroVadModelConfig
+        assertEquals(0.5f, monitor.minSilenceDuration, 0f)
+        assertEquals(0.25f, monitor.minSpeechDuration, 0f)
+        val zh = LocalSpeech.recognizerConfig(File("/models"), "mandarin").modelConfig
+        assertEquals("/models/model.int8.onnx", zh.zipformerCtc.model)
+        assertEquals("zipformer2_ctc", zh.modelType)
+        assertEquals("/models/tokens.txt", zh.tokens)
+        assertTrue(zh.senseVoice.model.isEmpty())
+        val asr = LocalSpeech.recognizerConfig(File("/models"), "speech")
         assertEquals(16000, asr.featConfig.sampleRate)
         assertEquals("/models/model.int8.onnx", asr.modelConfig.senseVoice.model)
         assertEquals("/models/tokens.txt", asr.modelConfig.tokens)
@@ -3282,12 +3339,16 @@ class CoreTest {
     @Test fun voiceLocalVadKeepsLeadingAudioWithoutDuplicatingOrReadingOverwrittenSamples() {
         val buffer = LocalSpeech.AudioBuffer(16)
         buffer.add(FloatArray(10) { it.toFloat() })
+        buffer.mark()
         assertArrayEquals(FloatArray(10) { it.toFloat() }, buffer.prepend(6, floatArrayOf(6f, 7f, 8f, 9f)), 0f)
         buffer.add(FloatArray(14) { (it + 10).toFloat() })
+        buffer.mark()
         assertArrayEquals(FloatArray(13) { (it + 8).toFloat() }, buffer.prepend(18, floatArrayOf(18f, 19f, 20f)), 0f)
         assertArrayEquals(floatArrayOf(1f), buffer.prepend(1, floatArrayOf(1f)), 0f)
-        val long = LocalSpeech.AudioBuffer(32_000)
+        val long = LocalSpeech.AudioBuffer(LocalSpeech.RATE)
         long.add(FloatArray(20_000) { it.toFloat() })
+        long.mark()
+        repeat(900) { long.add(FloatArray(512) { -1f }) }
         val padded = long.prepend(16_000, floatArrayOf(16_000f))
         assertEquals(4_801, padded.size)
         assertEquals(11_200f, padded.first(), 0f)

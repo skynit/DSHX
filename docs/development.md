@@ -78,4 +78,4 @@ Node 适配测试集中在 `core/test.mjs`，依赖已经构建或安装、与�
 
 构建补丁除注册项目模块，还适配上游文件和搜索、最终工具准入、默认 Full、附件发布、用户手动终端、插件失败恢复、人设、模型用量与 `storages` 路径。补丁要求目标片段唯一匹配；上游版本变更导致锚点不符时构建停止，不能静默忽略。
 
-[`tools/voice.py`](../tools/voice.py) 根据固定版本和摘要准备 sherpa-onnx Android 库、VAD、唤醒及发音资源、模型清单和 llama.cpp 源码。本地识别和可选文本模型按清单由应用按需下载；语音识别默认在本机运行 Silero 与 SenseVoice，也可选择系统服务；在线播报不下载模型。随后 [`app/build.gradle.kts`](../app/build.gradle.kts) 检查运行资源和语音库摘要，选择单个目标架构，通过 CMake 编译本机推理库，再生成 APK。
+[`tools/voice.py`](../tools/voice.py) 根据固定版本和摘要准备 sherpa-onnx Android 库、VAD、唤醒及发音资源、模型清单和 llama.cpp 源码。本地识别和可选文本模型按清单由应用按需下载；新安装默认在本机运行 Silero 与 Zipformer，可切换为 SenseVoice 或系统服务；在线播报不下载模型。随后 [`app/build.gradle.kts`](../app/build.gradle.kts) 检查运行资源和语音库摘要，选择单个目标架构，通过 CMake 编译本机推理库，再生成 APK。

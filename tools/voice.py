@@ -81,7 +81,12 @@ def prepare(proxy):
              "asset": "voice/vad/silero_vad.onnx"},
         ]},
     }
+    catalog["mandarin"] = {"version": "20250716-vad1", "files": list(catalog["speech"]["files"])}
+    mandarin = "csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16"
+    revision = "220fccc064f49a904d0db9500e4d7e50a9da2490"
     models = [
+        ("mandarin", mandarin, revision, "model.int8.onnx", 62666860, "32e5f17cc9a77d480f8d94bda97b7cc7a40965b6651b35385813f561a74129c8"),
+        ("mandarin", mandarin, revision, "tokens.txt", 13366, "6fed8c6c248516f38e7faa19404b57413e8ce259f1cbc1fa4aebc86eac32fdfd"),
         ("speech", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "2365baeacb507f821a0c8120fcee3d484dba7a07", "model.int8.onnx", 239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
         ("speech", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "2365baeacb507f821a0c8120fcee3d484dba7a07", "tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
         ("local", "unsloth/Qwen3-0.6B-GGUF", "50968a4468ef4233ed78cd7c3de230dd1d61a56b", "Qwen3-0.6B-Q4_K_M.gguf", 396705472, "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"),

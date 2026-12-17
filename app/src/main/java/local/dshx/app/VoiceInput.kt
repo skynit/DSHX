@@ -172,15 +172,15 @@ class VoiceInput(private val context: Context, private val models: VoiceModels) 
                onSpeech: () -> Unit = {}, echoText: () -> String = { "" }, state: (String) -> Unit): String {
         check(Looper.myLooper() != Looper.getMainLooper()) { "语音识别需要在后台执行。" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "请先允许麦克风权限。" }
-        val local = source(context) == "local"
-        check(if (local) models.ready("speech") else available(context)) {
-            if (local) "请先在语音设置中下载本地识别模型。" else "手机没有可用的系统语音识别服务，请在系统语音设置中安装或启用。"
+        val model = VoiceModels.speechModel(models.recognition())
+        check(if (model != null) models.ready(model) else available(context)) {
+            if (model != null) "请先在语音设置中下载本地识别模型。" else "手机没有可用的系统语音识别服务，请在系统语音设置中安装或启用。"
         }
         if (cancelled()) throw CancellationException()
         if (wake != null) awaitWake(wake, cancelled, playback, onWake, onLevel, state)
         if (cancelled()) throw CancellationException()
-        if (local) {
-            val input = localInput ?: LocalSpeech(context, models).also { localInput = it }
+        if (model != null) {
+            val input = localInput ?: LocalSpeech(context, models, model).also { localInput = it }
             // 本地整句识别没有中间结果，保留本次收音期间的播报文本供最终回声过滤。
             val speech = Speech(onSpeech, echoText, echoMillis = 90_000, echoLimit = 64)
             val text = input.listen(cancelled, timeoutSeconds, allowEmpty, playback, speech::text, speech::playing, onLevel, state)
@@ -414,9 +414,6 @@ class VoiceInput(private val context: Context, private val models: VoiceModels) 
 
     companion object {
         const val RATE = 16000
-
-        internal fun source(context: Context): String =
-            if (context.getSharedPreferences("voice", Context.MODE_PRIVATE).getString("recognition", "local") == "system") "system" else "local"
 
         fun available(context: Context): Boolean = SpeechRecognizer.isRecognitionAvailable(context) || onDeviceAvailable(context)
 
