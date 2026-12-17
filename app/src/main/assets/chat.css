@@ -6,7 +6,7 @@ html:root {
     --dsw-radius-md: 8px;
     --dsw-radius-lg: 8px;
     --dsw-radius-xl: 10px;
-    --dsw-radius-panel: 10px;
+    --dsw-radius-panel: 16px;
     --dsw-corner-shape: round;
     --ds-transition-duration: 160ms;
     --ds-transition-duration-fast: 120ms;
@@ -118,7 +118,7 @@ html > body[data-ds-dark-theme] {
     --dsw-specific-sidebar-nav-item-active: var(--dshx-muted);
     --dsw-specific-sidebar-nav-item-active-accent: var(--dshx-muted);
     --dsw-specific-sidebar-nav-item-hover: var(--dshx-muted);
-    --dsw-specific-bubble: var(--dshx-muted);
+    --dsw-specific-bubble: color-mix(in srgb, var(--dshx-primary) 10%, var(--dshx-surface));
     font-family: var(--dsw-font-family);
     letter-spacing: 0;
 }
@@ -143,6 +143,20 @@ body [data-composer-card] {
     border-radius: var(--dsw-radius-panel);
     box-shadow: none;
     transition: border-color 160ms;
+}
+
+body #dshx-dictate {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    color: var(--dshx-text);
+    border-radius: 50%;
+}
+
+body #dshx-dictate:is(:hover, :active) {
+    background: var(--dshx-muted);
 }
 
 body [data-composer-card]:focus-within {
@@ -209,9 +223,19 @@ body [data-composer-input] {
    The short landscape rules below retain the proven keyboard layout. */
 @media (pointer: coarse) and (min-height: 241px) {
     body [data-composer-card] button {
-        min-height: 44px;
-        min-width: 44px;
+        min-height: 48px;
+        min-width: 48px;
     }
+}
+
+/* 让模型名称在发送键和麦克风之前收缩；工具栏需要时可换行。 */
+body [data-composer-card] > :has([data-slot="conversation.input.model"]) > :has(#dshx-dictate) {
+    max-width: 100%;
+    gap: 4px;
+}
+
+body [data-composer-card] [data-slot="conversation.input.model"] {
+    min-width: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -231,7 +255,8 @@ body [data-composer-input] {
 
 @media (orientation: landscape) and (max-height: 240px) {
     [data-slot="conversation.header"] > header,
-    [data-composer-dock] {
+    [data-composer-dock],
+    body #dshx-dictate {
         display: none;
     }
 

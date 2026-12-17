@@ -27,6 +27,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.Blocks
+import com.composables.icons.lucide.FlaskConical
+import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.MessagesSquare
+import com.composables.icons.lucide.Smartphone
+import com.composables.icons.lucide.UserRound
+import com.composables.icons.lucide.Workflow
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
@@ -63,23 +70,31 @@ internal fun SettingsContent(
         AppPage.Settings -> {
             Section("助手")
             Panel(padding = 0) {
-                LinkRow("助手与资料", "名字、身份、提示词与知识库", { onPage(AppPage.Assistant) })
+                SettingsLink(Lucide.UserRound, "助手与资料") { onPage(AppPage.Assistant) }
                 Divider()
-                LinkRow("语音交互", "${if (state.active) state.status else "唤醒未开启"} · ${outputName(state.output.provider)} 播报", { onPage(AppPage.VoiceOptions) })
+                SettingsLink(Lucide.Mic, "语音交互", VoiceModels.recognitionOptions.getValue(state.recognition)) { onPage(AppPage.VoiceOptions) }
+                Divider()
+                SettingsLink(Lucide.Workflow, "任务分工", if (voice.local) "已开启" else "未开启") { onPage(AppPage.Tasks) }
             }
-            Section("能力")
+            Section("设备与扩展")
             Panel(padding = 0) {
-                LinkRow("任务分工", "${if (voice.local) "已开启" else "未开启"} · 简单任务与截图识别", { onPage(AppPage.Tasks) })
+                SettingsLink(Lucide.Smartphone, "手机操作与权限") { onPage(AppPage.Permissions) }
                 Divider()
-                LinkRow("手机操作与权限", "屏幕操作、悬浮提示与通知", { onPage(AppPage.Permissions) })
+                SettingsLink(Lucide.Blocks, "微应用") { onPage(AppPage.Apps) }
                 Divider()
-                LinkRow("聊天设置", tunnelChatState.message, { onPage(AppPage.TunnelChat) })
+                SettingsLink(Lucide.FlaskConical, "实验体") { onPage(AppPage.Hosting) }
+            }
+            Section("连接")
+            Panel(padding = 0) {
+                SettingsLink(Lucide.MessagesSquare, "穿透聊天", when (tunnelChatState.status) {
+                    Status.DISABLED -> "未开启"
+                    Status.STARTING -> "连接中"
+                    Status.ONLINE -> "已连接"
+                    Status.OFFLINE -> "离线"
+                    Status.FAILED -> "连接异常"
+                }) { onPage(AppPage.TunnelChat) }
                 Divider()
-                LinkRow("网页共享", "本机和局域网服务", { onPage(AppPage.WebShares) })
-                Divider()
-                LinkRow("实验体", "触发日志与培养设置", { onPage(AppPage.Hosting) })
-                Divider()
-                LinkRow("微应用", "添加功能、配置与运行记录", { onPage(AppPage.Apps) })
+                SettingsLink(Lucide.Globe, "网页共享") { onPage(AppPage.WebShares) }
             }
             Section("应用")
             Panel(padding = 0) {
@@ -110,6 +125,18 @@ internal fun SettingsContent(
         AppPage.Backup -> BackupSettings(engine, backupPicking, onStop, onBackup)
         AppPage.Update -> UpdateSettings()
         else -> Unit
+    }
+}
+
+@Composable
+private fun SettingsLink(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, value: String = "", click: () -> Unit) {
+    val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = click).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, null, Modifier.size(19.dp), tint = muted)
+        Text(title, Modifier.weight(1f), fontSize = 15.sp)
+        if (value.isNotBlank()) Text(value, fontSize = 13.sp, color = muted)
+        Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = muted)
     }
 }
 
@@ -485,6 +512,29 @@ private fun VoiceSettings(voice: VoiceControl, state: VoiceControl.State, action
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     Section("语音输入")
     Panel(padding = 0) {
+        SettingsFold("语音识别", if (state.speechModel != null) {
+            val name = VoiceModels.recognitionOptions.getValue(state.recognition)
+            if (state.speechReady) "$name · 模型已就绪" else "$name · 待下载模型"
+        } else if (state.speechAvailable) "系统识别 · 服务可用" else "系统识别 · 服务不可用") {
+            SettingsSelect("识别方式", state.recognition, VoiceModels.recognitionOptions.toList(), !state.active) { source ->
+                runCatching { voice.saveRecognition(source) }
+                    .onSuccess { message = "识别方式已保存"; error = null }
+                    .onFailure { error = it.message ?: "保存失败，请重试。"; message = null }
+            }
+            if (state.speechModel != null) {
+                Note(if (state.recognition == "mandarin") "约 60 MiB，适合普通话，通常不带标点。"
+                    else "约 229 MiB，支持普通话、粤语、英语、日语和韩语。")
+                Note("录音在本机处理，停顿后自动识别，单次讲话限 30 秒。")
+                if (!state.speechReady) Action("下载识别模型", { action("download-speech") }, enabled = !state.active, primary = true)
+                Note("本地识别在说完插话后确认打断，也可点按「打断回答」。")
+            } else {
+                Note(if (state.speechAvailable) "使用手机配置的识别服务，是否联网取决于该服务。"
+                    else "请在系统设置中安装或启用语音识别服务。")
+                Action("打开系统语音设置", { action("speech-settings") }, enabled = !state.active, icon = Lucide.Settings2)
+            }
+            SettingsFeedback(message, error)
+        }
+        Divider()
         SettingsRow("声音唤醒", if (state.active) state.status else "说出唤醒短语后开始收音") {
             if (state.active) Action(if (state.downloading) "取消下载" else "停止", { action("stop") }, icon = Lucide.Square)
             else Action("开启", { action("wake") }, enabled = state.speechAvailable, primary = true, icon = Lucide.Mic)
@@ -503,36 +553,13 @@ private fun VoiceSettings(voice: VoiceControl, state: VoiceControl.State, action
             SettingsFeedback(message, error)
             Note(if (state.active) "停止语音后可修改。后台监听会显示持续通知。" else "说出短语，进入收音状态后再说问题。")
         }
-        Divider()
-        SettingsFold("语音识别", if (state.speechModel != null) {
-            val name = VoiceModels.recognitionOptions.getValue(state.recognition)
-            if (state.speechReady) "$name · 模型已就绪" else "$name · 待下载模型"
-        } else if (state.speechAvailable) "系统识别 · 服务可用" else "系统识别 · 服务不可用") {
-            SettingsSelect("识别方式", state.recognition, VoiceModels.recognitionOptions.toList(), !state.active) { source ->
-                runCatching { voice.saveRecognition(source) }
-                    .onSuccess { message = "识别方式已保存"; error = null }
-                    .onFailure { error = it.message ?: "保存失败，请重试。"; message = null }
-            }
-            if (state.speechModel != null) {
-                Note(if (state.recognition == "mandarin") "约 60 MiB，适合普通话，通常不带标点。"
-                    else "约 229 MiB，支持普通话、粤语、英语、日语和韩语。")
-                Note("录音在本机处理，停顿后自动识别，单次讲话限 30 秒。")
-                if (!state.speechReady) Action("下载识别模型", { action("download-speech") }, enabled = !state.active, primary = true)
-                Note("本地识别在说完插话后确认打断，也可点麦克风立即打断。")
-            } else {
-                Note(if (state.speechAvailable) "使用手机配置的识别服务，是否联网取决于该服务。"
-                    else "请在系统设置中安装或启用语音识别服务。")
-                Action("打开系统语音设置", { action("speech-settings") }, enabled = !state.active, icon = Lucide.Settings2)
-            }
-            SettingsFeedback(message, error)
-        }
     }
     if (!state.speechAvailable) Note(if (state.speechModel != null) "下载识别模型后即可开启语音。" else "先启用系统识别服务，即可开启语音。")
     Section("回答播报")
     VoiceOutputSettings(voice, state, action)
     Section("对话体验")
     Panel(padding = 0) {
-        SettingsSwitch("语音打断", "回答或播报时可直接说话打断；也可点麦克风插话。", interrupt, !state.active) {
+        SettingsSwitch("语音打断", "回答或播报时可直接说话打断；也可点按「打断回答」插话。", interrupt, !state.active) {
             interrupt = it; voice.interrupt = it
         }
     }
@@ -751,7 +778,7 @@ private fun VoiceOutputSettings(voice: VoiceControl, state: VoiceControl.State, 
 }
 
 @Composable
-private fun VoiceChoice(title: String, summary: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun VoiceChoice(title: String, summary: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
         .background(if (selected) colors.secondary else colors.surfaceContainerHigh)

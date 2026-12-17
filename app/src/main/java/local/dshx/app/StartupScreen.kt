@@ -102,7 +102,7 @@ internal fun StartupScreen(state: EngineState, onFinished: () -> Unit, modifier:
 
 /** 复用带手机的正式 Logo；在绘制时放大有效图形，避免应用图标的安全留白缩小鲸鱼。 */
 @Composable
-private fun WhaleScene(jump: Animatable<Float, *>, water: Animatable<Float, *>, modifier: Modifier = Modifier) {
+internal fun WhaleScene(jump: Animatable<Float, *>, water: Animatable<Float, *>, modifier: Modifier = Modifier) {
     val colors = MiuixTheme.colorScheme
     val whale = painterResource(R.drawable.icon_foreground)
     val tint = remember(colors.primary) { ColorFilter.tint(colors.primary) }

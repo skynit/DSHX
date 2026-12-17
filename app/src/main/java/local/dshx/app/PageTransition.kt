@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,7 +31,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** 只持有页面预览；target 为主页面序号，-1 表示边缘返回，拖动不提交导航或业务状态。 */
@@ -141,13 +139,6 @@ internal class BackGesture {
             else -> 0f
         }
     }
-}
-
-/** 底栏按真实测量高度随预览滑出；正文同步获得空间，不覆盖末尾内容或输入框。 */
-internal fun Modifier.backBar(progress: () -> Float): Modifier = layout { measurable, constraints ->
-    val bar = measurable.measure(constraints)
-    val height = (bar.height * progress().coerceIn(0f, 1f)).roundToInt()
-    layout(bar.width, height) { bar.placeRelative(0, 0) }
 }
 
 @Composable

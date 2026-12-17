@@ -8910,6 +8910,48 @@ test('Android engine boot overlay mounts official management and engine without 
   assert.equal(entries.filter(row => row.id.startsWith('dshx-') && /skill/.test(row.name)).length, 0);
 });
 
+test('Android workspace returns only visible conversations without their contents', async () => {
+  const { workspaceSessions } = await import(pathToFileURL(join(core, 'engine.mjs')));
+  const registry = { archivedSessionIds: ['archived'], list: () => [{ path: process.env.DSHX_WORKSPACE, id: 'local' }] };
+  const controller = {
+    list: async () => ({ items: [
+      { sessionId: 'archived' }, { sessionId: 'empty', blank: true }, { sessionId: 'tunnel:visitor' },
+      { sessionId: 'child', origin: 'subagent' }, { sessionId: 'invalid&param' },
+      { sessionId: 'main', projections: { values: { title: '  已保存对话 ', text: '私有正文' } }, updatedAt: 120, running: true },
+      ...Array.from({ length: 100 }, (_, index) => ({ sessionId: 'session-' + index })),
+    ] }),
+    create: async args => { assert.deepEqual(args, { workspaceId: 'local' }); return { sessionId: 'created' }; },
+  };
+  const ctx = { get: key => ({ workspaceRegistry: registry, sessionController: controller })[key] };
+  const { items, total } = await workspaceSessions(ctx, 'list');
+  assert.equal(total, 101);
+  assert.equal(items.length, 100);
+  assert.deepEqual(items[0], { sessionId: 'main', title: '已保存对话', updatedAt: 120, running: true });
+  assert.deepEqual(await workspaceSessions(ctx, 'create'), { sessionId: 'created' });
+  await assert.rejects(workspaceSessions(ctx, 'delete'));
+});
+
+test('Android workspace bridge handles a failed listing without disrupting later requests', async () => {
+  const host = new PolicyHost();
+  const replies = [];
+  host.send = value => replies.push(value);
+  assert.throws(() => host.receive({ workspace: 'before', action: 'list' }));
+  host.connected = true;
+  assert.throws(() => host.receive({ workspace: 'test', action: 'delete' }));
+  host.workspace = async action => {
+    if (action === 'list') throw new Error('private');
+    return { sessionId: 'new' };
+  };
+  host.receive({ workspace: 'test', action: 'list' });
+  assert.throws(() => host.receive({ workspace: 'test', action: 'list' }));
+  await delay(0);
+  assert.equal(replies[0].ok, false);
+  assert.doesNotMatch(replies[0].error, /private/);
+  host.receive({ workspace: 'next', action: 'create' });
+  await delay(0);
+  assert.deepEqual(replies[1], { workspace: 'next', ok: true, result: { sessionId: 'new' } });
+});
+
 test('Android engine registered diagnostics validate arguments redact logs and fail closed on revoked modes', async t => {
   const { Context } = await load('@deepseek-ai/cordis');
   const { policyHost } = await import(pathToFileURL(join(core, 'host.mjs')));

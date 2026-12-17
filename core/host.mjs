@@ -13,6 +13,7 @@ export class PolicyHost {
     this.voiceCalls = new Map();
     this.hostingCalls = new Set();
     this.appCalls = new Set();
+    this.workspaceCalls = new Set();
     this.sequence = 0;
     this.revision = -1;
   }
@@ -52,6 +53,20 @@ export class PolicyHost {
   }
 
   receive(message) {
+    if (typeof message.workspace === 'string') {
+      const { workspace, action } = message;
+      if (!this.connected || !/^[a-zA-Z0-9-]{1,80}$/.test(workspace) || !['list', 'create'].includes(action) ||
+          Object.keys(message).some(key => !['workspace', 'action', 'data'].includes(key)) ||
+          this.workspaceCalls.has(workspace) || this.workspaceCalls.size >= 8) throw new Error('原生工作台请求无效。');
+      this.workspaceCalls.add(workspace);
+      Promise.resolve().then(() => {
+        if (this.failure || !this.workspace) throw new Error('工作台尚未就绪。');
+        return this.workspace(action);
+      }).then(result => this.send({ workspace, ok: true, result }), () => {
+        this.send({ workspace, ok: false, error: action === 'list' ? '暂时无法读取最近对话。' : '未能确认创建结果，请在对话页查看。' });
+      }).finally(() => this.workspaceCalls.delete(workspace));
+      return;
+    }
     if (typeof message.apps === 'string') {
       if (!this.connected || !/^[a-zA-Z0-9-]{1,80}$/.test(message.apps) || message.action !== 'create' ||
           Object.keys(message).some(key => !['apps', 'action', 'data'].includes(key)) || this.appCalls.has(message.apps) || this.appCalls.size >= 4) {
@@ -248,6 +263,7 @@ export class PolicyHost {
     }
     this.voiceCalls.clear();
     this.hostingCalls.clear();
+    this.workspaceCalls.clear();
     for (const controller of this.memoryCalls.values()) controller.abort();
     this.memoryCalls.clear();
     this.stopMemory?.();

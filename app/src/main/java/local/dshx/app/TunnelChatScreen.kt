@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -129,7 +131,8 @@ internal fun TunnelChatScreen(
     val settings = runtime.settings()
     var discover by rememberSaveable { mutableStateOf(false) }
     val drafts = rememberSaveableStateHolder()
-    val listState = key(settings.platformOrigin, settings.endpointId) { rememberLazyListState() }
+    var filter by rememberSaveable(settings.platformOrigin, settings.endpointId) { mutableStateOf("全部") }
+    val listState = key(settings.platformOrigin, settings.endpointId, filter) { rememberLazyListState() }
     val conversations = runtimeState.conversations
     val selected = conversations.firstOrNull { it.conversationId == selectedConversationId }
     val closeDiscovery = { discover = false }
@@ -158,10 +161,28 @@ internal fun TunnelChatScreen(
                 } else {
                     val zone = ZoneId.systemDefault()
                     val today = LocalDate.now(zone)
-                    Section("会话 · ${conversations.size}")
+                    val colors = MiuixTheme.colorScheme
+                    val filtered = when (filter) {
+                        "端点" -> conversations.filter { it.outgoing }
+                        "访客" -> conversations.filterNot { it.outgoing }
+                        else -> conversations
+                    }
+                    Row(Modifier.fillMaxWidth().selectableGroup().background(colors.secondary, RoundedCornerShape(12.dp)).padding(4.dp)) {
+                        listOf("全部", "端点", "访客").forEach { label ->
+                            val active = filter == label
+                            Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                                .background(if (active) colors.surfaceVariant else Color.Transparent)
+                                .selectable(active, role = Role.Tab, onClick = { filter = label }).heightIn(min = 48.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text(label, fontSize = 14.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) colors.onSurface else colors.onSurfaceVariantSummary)
+                            }
+                        }
+                    }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                         contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(conversations, key = { it.conversationId }) { conversation ->
+                        if (filtered.isEmpty()) item { Note("暂无${filter}消息") }
+                        items(filtered, key = { it.conversationId }) { conversation ->
                             TunnelConversationRow(conversation, zone, today) { onSelect(conversation.conversationId) }
                         }
                     }
@@ -203,7 +224,7 @@ private fun TunnelChatHeader(state: TunnelChatRuntimeState, onSettings: () -> Un
     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (onBack != null) LibraryIcon(Lucide.ChevronLeft, "返回会话", onBack, iconSize = 18)
-            Text(if (onBack != null) "发现" else "聊天", fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold,
+            Text(if (onBack != null) "发现" else "消息", fontSize = 22.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.semantics { heading() })
             Box(Modifier.weight(1f)) {
                 Row(Modifier.background(colors.secondary, CircleShape).padding(horizontal = 8.dp, vertical = 4.dp)) {

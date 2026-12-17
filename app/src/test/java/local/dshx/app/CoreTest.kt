@@ -1566,6 +1566,30 @@ class CoreTest {
         } finally { page.pause().stop().destroy() }
     }
 
+    @Test fun workspaceToolsKeepSelectionOrderAndRecoverMissingPreferences() {
+        assertEquals(listOf(Shortcut.Knowledge, Shortcut.Files, Shortcut.Apps, Shortcut.Phone), Shortcut.read(null))
+        assertEquals(Shortcut.read(null), Shortcut.read("removed"))
+        assertEquals(listOf(Shortcut.Logs, Shortcut.Memory, Shortcut.Files, Shortcut.Tasks),
+            Shortcut.read("Logs,Memory,Logs,unknown,Files,Tasks,Phone"))
+    }
+
+    @Test fun leavingVoiceCancelsOnlyTheCurrentForegroundConversation() {
+        val app = RuntimeEnvironment.getApplication()
+        val voice = VoiceControl(app, Engine(app))
+        voice.talkRequested = true
+        ReflectionHelpers.setField(voice, "state", VoiceControl.State(active = true, phase = VoiceControl.Phase.Waiting))
+        voice.leaveTalk()
+        assertFalse(voice.talkRequested)
+        assertEquals(VoiceControl.Phase.Waiting, voice.state.phase)
+        ReflectionHelpers.setField(voice, "talkGeneration", voice.generation)
+        voice.leaveTalk()
+        assertEquals(VoiceControl.Phase.Stopping, voice.state.phase)
+        ReflectionHelpers.setField(voice, "state", VoiceControl.State(active = true, downloading = true))
+        voice.select("other")
+        assertTrue(voice.state.downloading)
+        assertEquals(VoiceControl.Phase.Idle, voice.state.phase)
+    }
+
     @Test fun settingsDetailsReturnToOverviewBeforeLeavingSettings() {
         val details = listOf(AppPage.Assistant, AppPage.VoiceOptions, AppPage.Tasks, AppPage.Permissions, AppPage.Hosting, AppPage.Backup)
         details.forEach { page ->

@@ -56,6 +56,11 @@ class PolicyBridge(
         return request("hosting", action, data, 30)
     }
 
+    fun workspace(action: String): JSONObject {
+        require(action == "list" || action == "create")
+        return request("workspace", action, JSONObject(), 15)
+    }
+
     fun createApp(data: JSONObject): JSONObject = request("apps", "create", data, 30)
 
     /** 中断和超时只释放等待；业务取消必须显式调用 cancel 并提供任务编号。 */
@@ -159,8 +164,8 @@ class PolicyBridge(
                     nativeCalls["knowledge:${request.getString("knowledge")}"]?.complete(request)
                     continue
                 }
-                if (request.has("voice") || request.has("memory") || request.has("hosting") || request.has("apps")) {
-                    val channel = if (request.has("apps")) "apps" else if (request.has("hosting")) "hosting" else if (request.has("memory")) "memory" else "voice"
+                val channel = listOf("voice", "memory", "hosting", "apps", "workspace").firstOrNull(request::has)
+                if (channel != null) {
                     if (channel == "voice" && request.has("event")) {
                         require(request.keys().asSequence().toSet() == setOf("voice", "event"))
                         val id = request.getString("voice")

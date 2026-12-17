@@ -2,7 +2,6 @@ package local.dshx.app
 
 import android.app.Activity
 import android.graphics.Rect
-import android.provider.Settings
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
@@ -46,12 +45,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -70,6 +67,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import com.composables.icons.lucide.AudioLines
+import com.composables.icons.lucide.PhoneOff
 import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquare
@@ -102,11 +101,11 @@ import top.yukonga.miuix.kmp.utils.MiuixIndication
 data class BundleInfo(val dsh: String, val node: String, val abi: String, val unpackedSize: Long)
 
 internal enum class AppPage(val title: String, val settings: Boolean = false) {
-    Home("DSHX"), Chat("对话"), Settings("设置", true), Voice("语音聊天"), Logs("运行诊断"), Library("知识库"),
+    Home("DSHX"), Chat("对话"), Settings("设置", true), Voice("语音对话"), Logs("运行诊断"), Library("知识库"),
     Assistant("助手与资料", true), VoiceOptions("语音交互", true), Tasks("任务分工", true),
     Permissions("手机操作与权限", true), Hosting("实验体", true), HostingOptions("培养设置", true),
     Apps("微应用", true), TunnelChat("聊天设置", true), WebShares("网页共享", true), Backup("备份与恢复", true), Update("应用更新", true),
-    TunnelInbox("聊天");
+    TunnelInbox("消息");
 
     val previous: AppPage get() = when {
         this == HostingOptions -> Hosting
@@ -173,7 +172,7 @@ fun DshScreen(
     tunnelChat: TunnelChatRuntime, tunnelChatState: TunnelChatRuntimeState,
     memoryStore: MemoryStore, onMemory: (String, org.json.JSONObject) -> org.json.JSONObject,
     onHosting: (String, org.json.JSONObject) -> org.json.JSONObject,
-    onOpenSession: (String) -> Unit,
+    onWorkspace: (String) -> org.json.JSONObject, onOpenSession: (String) -> Unit,
     knowledgeStore: KnowledgeStore, onKnowledge: (String, org.json.JSONObject) -> org.json.JSONObject,
     knowledgePicking: Boolean, onKnowledgeFile: (String, org.json.JSONObject) -> Unit,
     libraryStore: LibraryStore, libraryRevision: Int, libraryBusy: Boolean,
@@ -197,7 +196,9 @@ fun DshScreen(
     var tunnelConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var logs by rememberSaveable { mutableStateOf(false) }
     var library by rememberSaveable { mutableStateOf(false) }
-    var tabsShown by rememberSaveable { mutableStateOf(false) }
+    var libraryTab by rememberSaveable { mutableStateOf("documents") }
+    var settingsOrigin by rememberSaveable { mutableStateOf(AppPage.Settings) }
+    var confirmStop by remember(state.url) { mutableStateOf(false) }
     val backGesture = remember { BackGesture() }
     var logText by remember { mutableStateOf("") }
     val savedPages = rememberSaveableStateHolder()
@@ -216,9 +217,10 @@ fun DshScreen(
     val previousPage = when {
         library || logs -> tabPage
         tab == TUNNEL_TAB && tunnelSettings -> AppPage.TunnelInbox
+        tab == 2 && settingsPage.previous == AppPage.Settings -> settingsOrigin
         else -> page.previous
     }
-    val showTabs = tabsShown || page == AppPage.TunnelInbox
+    val showTabs = page in listOf(AppPage.Home, AppPage.Chat, AppPage.Voice, AppPage.TunnelInbox, AppPage.Settings)
     val tunnelConversationOpen = page == AppPage.TunnelInbox &&
         tunnelChatState.conversations.any { it.conversationId == tunnelConversationId }
     val visited = remember { mutableSetOf(page) }
@@ -226,7 +228,6 @@ fun DshScreen(
     val running = state.url != null
     val specimen = rememberSpecimenState(running, page == AppPage.Hosting || page == AppPage.HostingOptions,
         page == AppPage.HostingOptions, onHosting)
-    val active = running || state.busy && !state.backup.busy
     val webReady = (webVersion?.substringBefore('.')?.toIntOrNull() ?: 0) >= 126
     var keyboardOpen by remember { mutableStateOf(false) }
     val view = LocalView.current
@@ -241,25 +242,46 @@ fun DshScreen(
         view.viewTreeObserver.addOnGlobalLayoutListener(listener)
         onDispose { view.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
     }
-    fun openLogs() { backGesture.reset(); tabsShown = false; logText = diagnostics(); logs = true }
+    fun leaveVoice() {
+        if (page == AppPage.Voice) onVoice("leave-talk")
+    }
+    fun openLogs() { leaveVoice(); backGesture.reset(); logText = diagnostics(); logs = true }
+    fun selectTab(index: Int) {
+        backGesture.reset()
+        if (index != 3) leaveVoice()
+        tab = index
+        logs = false
+        library = false
+        if (index == 2) {
+            settingsPage = AppPage.Settings
+            settingsOrigin = AppPage.Settings
+        }
+        if (index == TUNNEL_TAB) tunnelSettings = false
+    }
+    fun openSettings(target: AppPage) {
+        val origin = page
+        selectTab(2)
+        settingsOrigin = origin
+        settingsPage = target
+    }
+    fun openLibrary(target: String = "documents") {
+        backGesture.reset()
+        libraryTab = target
+        library = true
+    }
     fun goBack() {
         backGesture.reset()
         when {
             library -> library = false
             logs -> logs = false
             tab == TUNNEL_TAB && tunnelSettings -> tunnelSettings = false
-            tab == 2 && settingsPage != AppPage.Settings -> settingsPage = settingsPage.previous
-            else -> { tab = 0; tabsShown = true }
+            tab == 2 && settingsPage != AppPage.Settings -> when (previousPage) {
+                AppPage.Home -> selectTab(0)
+                AppPage.Voice -> selectTab(3)
+                else -> settingsPage = previousPage
+            }
+            else -> selectTab(0)
         }
-    }
-    fun selectTab(index: Int, startVoice: Boolean = true) {
-        backGesture.reset()
-        val changed = tab != index || logs || library
-        tab = index; logs = false; library = false; tabsShown = false
-        if (changed && index == 2) settingsPage = AppPage.Settings
-        if (index == TUNNEL_TAB) tunnelSettings = false
-        if (startVoice && changed && index == 3 && running && voiceState.speechAvailable && !voiceState.active) onVoice("talk")
-        if (changed && index == 1 && voiceState.active && !voiceState.downloading) onVoice("stop")
     }
     LaunchedEffect(enginePage, startup, running) {
         if (!startup) when (enginePage) {
@@ -282,6 +304,14 @@ fun DshScreen(
                 Action("稍后", onAccessibilityDismiss, Modifier.fillMaxWidth())
             }
         }
+        if (confirmStop) MemoryDialog("停止本机服务？", { confirmStop = false }) {
+            Note("对话和语音将暂停，已有记录会保留。之后可在工作台重新启动。")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Action("取消", { confirmStop = false }, Modifier.weight(1f))
+                Action("确认停止", { confirmStop = false; onStop() }, Modifier.weight(1f),
+                    enabled = running && !state.busy, danger = true)
+            }
+        }
         Scaffold(
             modifier = Modifier.clipToBounds(),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -293,27 +323,27 @@ fun DshScreen(
                 }
             },
             bottomBar = {
-                if (!library && !logs && !tunnelConversationOpen && !(keyboardOpen && (tab in 1..2 || tab == TUNNEL_TAB))) Column(
-                    Modifier.backBar { if (showTabs) 1f else backGesture.backProgress }
-                        .then(if (showTabs) Modifier else Modifier.clearAndSetSemantics {})
-                        .background(MiuixTheme.colorScheme.surfaceVariant),
+                if (showTabs && !keyboardOpen && !tunnelConversationOpen) Column(
+                    Modifier.background(MiuixTheme.colorScheme.surfaceVariant),
                 ) {
                     Divider()
                     Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(Triple("工作台", Lucide.House, 0), Triple("对话", Lucide.MessageSquare, 1),
-                            Triple("语音", Lucide.Phone, 3), Triple("聊天", Lucide.MessagesSquare, TUNNEL_TAB),
+                            Triple("语音", Lucide.AudioLines, 3), Triple("消息", Lucide.MessagesSquare, TUNNEL_TAB),
                             Triple("设置", Lucide.Settings2, 2)).forEach { (label, icon, index) ->
-                            val selected = tab == index && !logs
-                            Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                                .selectionBackground(selected)
-                                .semantics { if (index == 3) contentDescription = "语音聊天" }
-                                .selectable(selected, enabled = showTabs, role = Role.Tab, onClick = { selectTab(index) })
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-                                val color = if (selected) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = color)
-                                Text(label, fontSize = 13.sp, color = color, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+                            val selected = tab == index
+                            val colors = MiuixTheme.colorScheme
+                            val color = if (selected) colors.primary else colors.onSurfaceVariantSummary
+                            Column(Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+                                .selectable(selected, role = Role.Tab, onClick = { selectTab(index) }),
+                                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(Modifier.size(48.dp, 30.dp).background(
+                                    if (selected) colors.primary.copy(alpha = 0.11f) else Color.Transparent,
+                                    RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                                    Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = color)
+                                }
+                                Text(label, fontSize = 12.sp, color = color, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                             }
                         }
                     }
@@ -321,12 +351,12 @@ fun DshScreen(
             },
         ) { padding ->
             BackPages(page, previousPage, backGesture,
-                enabled = !library && !logs && !tunnelConversationOpen && (page != AppPage.Home || !tabsShown), onBack = ::goBack,
-                pages = if (tunnelConversationOpen || page.settings && page != AppPage.Settings) emptyList() else
+                enabled = !library && !logs && !tunnelConversationOpen && page != AppPage.Home, onBack = ::goBack,
+                pages = if (tunnelConversationOpen || !showTabs) emptyList() else
                     listOf(AppPage.Home, AppPage.Chat, AppPage.Voice, AppPage.TunnelInbox, AppPage.Settings),
                 onPage = { selectTab(when (it) {
                     AppPage.Chat -> 1; AppPage.Voice -> 3; AppPage.TunnelInbox -> TUNNEL_TAB; AppPage.Settings -> 2; else -> 0
-                }, startVoice = false) },
+                }) },
                 web = page == AppPage.Chat && running && webReady && pageError == null,
                 canSwipe = { page != AppPage.Chat || !running || !webReady || pageError != null || canSwipeChat(it) },
                 modifier = Modifier.padding(padding).fillMaxSize()) { shownPage, current ->
@@ -339,12 +369,12 @@ fun DshScreen(
                     if (shownPage == AppPage.Library) {
                         LibraryScreen(Modifier.fillMaxSize(), { library = false }, running, state.busy, onStart,
                             memoryStore, onMemory, knowledgeStore, state.knowledgeFiles, knowledgePicking, onKnowledge, onKnowledgeFile,
-                            libraryStore, libraryRevision, libraryBusy, libraryMessage, onLibraryFile, visible = current)
+                            libraryStore, libraryRevision, libraryBusy, libraryMessage, onLibraryFile, visible = current, tab = libraryTab, select = { libraryTab = it })
                     } else if (shownPage == AppPage.Chat && !showLogs && running && webReady && pageError == null) {
                         chat(Modifier.fillMaxSize(), current)
                     } else if (shownPage == AppPage.Voice && !showLogs) {
                         VoiceChat(Modifier.fillMaxSize(), voice, voiceState, running, state.busy, onVoice, onStart,
-                            onSettings = { selectTab(2); settingsPage = AppPage.VoiceOptions }, onChat = { selectTab(1) }, onBack = ::goBack)
+                            onSettings = { openSettings(AppPage.VoiceOptions) })
                     } else if (shownPage == AppPage.TunnelInbox) {
                         TunnelChatScreen(tunnelChat, tunnelChatState, visible = current,
                             selectedConversationId = tunnelConversationId, onSelect = { tunnelConversationId = it }, onSettings = {
@@ -361,14 +391,16 @@ fun DshScreen(
                           val gutter = if (maxWidth >= 600.dp) 32.dp else 16.dp
                           Column(
                             Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = gutter, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (shownPage == AppPage.Home) 8.dp else 12.dp),
                           ) {
-                            val hasBack = shownPage.settings || shownPage == AppPage.Chat
-                            if (shownPage != AppPage.Apps) Row(Modifier.fillMaxWidth().offset(x = if (hasBack) (-12).dp else 0.dp),
+                            val hasBack = shownPage.settings && shownPage != AppPage.Settings || shownPage == AppPage.Chat
+                            if (shownPage != AppPage.Apps && shownPage != AppPage.Home) Row(Modifier.fillMaxWidth().offset(x = if (hasBack) (-12).dp else 0.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                 if (hasBack) {
                                     val backLabel = when {
-                                        shownPage == AppPage.TunnelChat && tab == TUNNEL_TAB -> "返回聊天"
+                                        shownPage == AppPage.TunnelChat && tab == TUNNEL_TAB -> "返回消息"
+                                        previousPage == AppPage.Voice -> "返回语音对话"
+                                        previousPage == AppPage.Home -> "返回工作台"
                                         shownPage.settings && shownPage != AppPage.Settings -> "返回设置总览"
                                         else -> "返回工作台"
                                     }
@@ -378,12 +410,6 @@ fun DshScreen(
                                     Text(shownPage.title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.semantics { heading() })
                                     if (showLogs) Note("最近 120 行 · 已脱敏并保存在本机")
-                                }
-                                if (shownPage == AppPage.Home && !showLogs) Text("开发版", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.border(1.dp, MiuixTheme.colorScheme.outline, RoundedCornerShape(6.dp)).padding(8.dp, 5.dp))
-                                if (shownPage == AppPage.Home) {
-                                    Spacer(Modifier.width(8.dp))
-                                    VoiceButton("页面导航", Lucide.Ellipsis, { backGesture.reset(); tabsShown = !tabsShown })
                                 }
                             }
                             when {
@@ -396,76 +422,53 @@ fun DshScreen(
                                     Panel {
                                         Info("DSHX", info.optString("version", "未知版本"))
                                         Divider()
+                                        Info("dsh", bundle.dsh)
+                                        Divider()
+                                        Info("网页组件", if (webReady) "可用 · ${webVersion?.substringBefore('.')}" else "需升级至 126 或更新版本")
+                                        Divider()
+                                        Info("运行环境", "${bundle.abi} · ${bundle.unpackedSize / 1024 / 1024} MiB")
+                                        Divider()
                                         Info("日志目录", info.optString("logPath", "暂无"))
                                     }
                                     Panel {
                                         SelectionContainer { Text(logText.ifBlank { "暂无日志" }, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp) }
                                     }
                                 }
-                                shownPage == AppPage.Home -> {
-                                    Panel {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (state.busy) InfiniteProgressIndicator(Modifier.size(18.dp))
-                                            Text(state.phase, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                                color = if (running) LocalStatusColor.current else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                shownPage == AppPage.Home -> Workspace(
+                                    state, current, webReady, engineStatus().optJSONObject("operation"),
+                                    onWorkspace, onStart, stop = { if (running) confirmStop = true else onStop() },
+                                    open = { onOpenSession(it); selectTab(1) },
+                                    chat = { selectTab(1) }, voice = { selectTab(3) },
+                                    shortcut = { tool ->
+                                        when (tool) {
+                                            Shortcut.Knowledge -> openLibrary()
+                                            Shortcut.Files -> openLibrary("files")
+                                            Shortcut.Memory -> openLibrary("memory")
+                                            Shortcut.Apps -> openSettings(AppPage.Apps)
+                                            Shortcut.Phone -> openSettings(AppPage.Permissions)
+                                            Shortcut.Tasks -> openSettings(AppPage.Tasks)
+                                            Shortcut.Logs -> openLogs()
                                         }
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(if (running) "工作区已就绪" else if (state.busy) "正在准备工作区" else "本机工作区", fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                                        Spacer(Modifier.height(8.dp))
-                                        Note(state.message)
-                                        Spacer(Modifier.height(16.dp))
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Action(if (running) "进入聊天" else if (state.busy) "请稍候…" else "启动 dsh",
-                                                onClick = { if (running) selectTab(1) else onStart() }, enabled = !state.busy, primary = true,
-                                                icon = if (running) Lucide.ChevronRight else Lucide.Play)
-                                            if (active) Action(if (running) "停止服务" else "取消启动", onClick = onStop,
-                                                enabled = state.phase != "正在停止", icon = Lucide.Square, danger = true)
-                                        }
-                                        val operation = engineStatus().optJSONObject("operation")
-                                        if (operation != null && operation.optString("state") != "idle") {
-                                            Spacer(Modifier.height(12.dp))
-                                            val message = when (operation.optString("state")) {
-                                                "accepted" -> "重启请求已受理"
-                                                "stopping" -> "正在停止旧引擎"
-                                                "starting" -> "正在等待新引擎就绪"
-                                                "succeeded" -> "引擎重启完成"
-                                                "cancelled" -> "重启已取消"
-                                                else -> operation.optString("message").takeUnless { it.isBlank() || it == "null" } ?: "重启未完成，请查看运行诊断"
-                                            }
-                                            Note(message)
-                                        }
-                                    }
-                                    Section("开始使用")
-                                    Panel(padding = 0) {
-                                        LinkRow("模型与会话", if (running) "配置模型、继续对话" else "启动后可用", onClick = { selectTab(1) })
-                                        Divider()
-                                        LinkRow("知识库", "资料、记忆、文件与技能", onClick = { library = true })
-                                        Divider()
-                                        LinkRow("运行诊断", "查看本机日志", onClick = ::openLogs)
-                                    }
-                                    Section("这台设备")
-                                    Panel {
-                                        Info("dsh", bundle.dsh)
-                                        Divider()
-                                        Info("网页组件", if (webReady) "可用 · ${webVersion?.substringBefore('.')}" else "需升级至 126 或更新版本")
-                                        Divider()
-                                        Info("运行环境", "${bundle.abi} · ${bundle.unpackedSize / 1024 / 1024} MiB")
-                                    }
-                                    Note("数据保存在本机，模型请求发送至你配置的服务商。")
-                                }
+                                    },
+                                    settings = { selectTab(2) },
+                                )
                                 shownPage == AppPage.Chat -> Panel {
                                     Text(if (!running) "先启动工作区" else if (!webReady) "需要更新网页组件" else "聊天暂时不可用", fontSize = 18.sp, fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.height(12.dp))
                                     Note(if (!running) "在工作台启动 dsh 后，即可聊天和配置模型。" else if (!webReady) "请将 Android System WebView 更新至 126 或更新版本。" else pageError.orEmpty())
                                     Spacer(Modifier.height(20.dp))
-                                    if (running && webReady) Action("重新加载", onClick = onReload)
+                                    if (!running) Action("启动服务", onStart, enabled = !state.busy, primary = true)
+                                    else if (webReady) Action("重新加载", onClick = onReload)
                                     Action("返回工作台", onClick = ::goBack)
                                 }
                                 else -> SettingsContent(
-                                    shownPage, state, theme, onTheme, onStop, assistantStore,
+                                    shownPage, state, theme, onTheme, { confirmStop = true }, assistantStore,
                                     voice, voiceState, onVoice, phone, phoneRevision, onPhonePermission,
-                                    backupPicking, onBackup, onPage = { backGesture.reset(); settingsPage = it },
-                                    onLibrary = { library = true },
+                                    backupPicking, onBackup, onPage = {
+                                        if (it == AppPage.Settings) goBack()
+                                        else { backGesture.reset(); settingsPage = it }
+                                    },
+                                    onLibrary = { openLibrary() },
                                     onHostingSession = { onOpenSession(it); selectTab(1) },
                                     tunnelChat = tunnelChat, tunnelChatState = tunnelChatState,
                                     onApps = onApps, onCreateApp = onCreateApp,
@@ -482,9 +485,35 @@ fun DshScreen(
 }
 
 @Composable
+internal fun DictationDialog(state: VoiceControl.State, error: String?, start: () -> Unit, insert: () -> Unit, close: () -> Unit) {
+    MemoryDialog("语音输入", close) {
+        Note(VoiceModels.recognitionOptions.getValue(state.recognition))
+        when {
+            state.active -> {
+                VoiceStatus(state, true)
+                Action("取消收音", close, Modifier.fillMaxWidth(), danger = true)
+            }
+            !state.speechAvailable -> Note("请先在语音页准备识别模型或启用系统识别。")
+            state.draft.isNotBlank() -> {
+                SelectionContainer { Text(state.draft, fontSize = 16.sp, lineHeight = 24.sp) }
+                Note(error ?: "填入后可以继续编辑，不会自动发送。")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Action("重新录入", start, Modifier.weight(1f))
+                    Action("填入对话", insert, Modifier.weight(1f), primary = true)
+                }
+            }
+            else -> {
+                Note(state.error ?: "点击开始后说话，停顿后自动识别。")
+                Action("开始语音输入", start, Modifier.fillMaxWidth(), primary = true, icon = Lucide.Mic)
+            }
+        }
+    }
+}
+
+@Composable
 private fun VoiceChat(
     modifier: Modifier, voice: VoiceControl, state: VoiceControl.State, running: Boolean, busy: Boolean, action: (String) -> Unit,
-    onStart: () -> Unit, onSettings: () -> Unit, onChat: () -> Unit, onBack: () -> Unit,
+    onStart: () -> Unit, onSettings: () -> Unit,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -523,13 +552,34 @@ private fun VoiceChat(
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxSize().padding(horizontal = gutter, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                LibraryIcon(Lucide.ChevronLeft, "返回工作台", onBack, iconSize = 16)
-                VoiceButton("文字对话", Lucide.MessageSquare, onChat)
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text("语音聊天", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.semantics { heading() })
-                }
+                Text("语音对话", fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f).semantics { heading() })
                 VoiceButton("语音设置", Lucide.Settings2, onSettings)
+            }
+            var choosing by remember { mutableStateOf(false) }
+            if (!compact) Row(Modifier.heightIn(min = 48.dp).clickable(enabled = !state.active, role = Role.Button) { choosing = true },
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Lucide.Mic, null, Modifier.size(16.dp), tint = colors.onSurfaceVariantSummary)
+                Text(VoiceModels.recognitionOptions.getValue(state.recognition), fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
+                if (!state.active) Icon(Lucide.ChevronDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariantSummary)
+            }
+            if (choosing && !state.active) MemoryDialog("识别方式", { choosing = false }) {
+                var error by remember { mutableStateOf<String?>(null) }
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoiceModels.recognitionOptions.forEach { (source, label) ->
+                        val summary = when (source) {
+                            "mandarin" -> "约 60 MiB，适合普通话"
+                            "local" -> "约 229 MiB，支持普通话、粤语、英语、日语和韩语"
+                            else -> "使用手机配置的服务，可能需要联网"
+                        }
+                        VoiceChoice(label, summary, source == state.recognition, true) {
+                            runCatching { voice.saveRecognition(source) }
+                                .onSuccess { choosing = false }
+                                .onFailure { error = it.message ?: "保存失败，请重试。" }
+                        }
+                    }
+                }
+                error?.let { Text(it, color = colors.error) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (state.turns.isEmpty() && state.error == null) Column(Modifier.align(Alignment.Center).padding(16.dp),
@@ -581,43 +631,45 @@ private fun VoiceChat(
                     }, icon = Lucide.ChevronDown)
                 }
             }
-            Column(Modifier.fillMaxWidth().border(1.dp, colors.outline, RoundedCornerShape(16.dp))
-                .background(colors.surface, RoundedCornerShape(16.dp)).padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        VoiceStatus(state)
-                        if (!compact) Text(when {
-                            phase == VoiceControl.Phase.Listening -> "说完稍作停顿，会自动识别"
-                            phase == VoiceControl.Phase.Recognizing -> "正在识别，文字随后显示"
-                            phase == VoiceControl.Phase.Answering -> if (state.autoInterrupt) "正在准备回答，可直接说话打断" else if (voice.interrupt) "自动插话暂不可用，可点麦克风" else "可点麦克风打断并继续说话"
-                            phase == VoiceControl.Phase.Speaking -> if (state.autoInterrupt) "可直接说话，或点麦克风打断" else if (voice.interrupt) "自动插话暂不可用，可点麦克风" else "可点麦克风打断并继续说话"
-                            phase == VoiceControl.Phase.Waiting -> "说出唤醒词后开始对话"
-                            phase == VoiceControl.Phase.Stopping -> "正在结束本次语音"
-                            state.downloading -> "模型就绪后即可开始"
-                            state.active -> "准备好后即可说话"
-                            state.error != null -> "可重新开始，已显示的对话会保留"
-                            state.turns.isNotEmpty() -> "继续聊，或向上回看对话"
-                            else -> "开始后直接说出你的问题"
-                        }, fontSize = 12.sp, lineHeight = 18.sp, color = colors.onSurfaceVariantSummary)
-                    }
-                    if (state.active && state.canInterrupt) VoiceButton("打断回答", Lucide.Mic, { action("interrupt") })
-                    when {
-                        state.active -> VoiceButton(if (state.downloading) "取消下载" else "结束语音",
-                            ImageVector.vectorResource(R.drawable.call_end), { action("stop") }, iconSize = 26, danger = true)
-                        running && state.speechAvailable -> VoiceButton("开始语音", Lucide.Mic, { action("talk") },
-                            primary = true)
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(20.dp)) {
+            Column(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!compact) Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
                     if (state.active && phase in setOf(VoiceControl.Phase.Listening, VoiceControl.Phase.Waiting)) VoiceLevel(voice)
+                    else Icon(Lucide.AudioLines, null, Modifier.size(20.dp), tint = colors.primary)
                 }
-                when {
-                    !state.active && !running -> Action(if (busy) "正在启动…" else "启动 dsh", onClick = onStart,
-                        enabled = !busy, primary = true, icon = Lucide.Play)
-                    !state.active && !state.speechAvailable -> if (state.speechModel != null) {
-                        Action("下载识别模型", onClick = { action("download-speech") }, primary = true)
-                    } else Action("系统语音设置", onClick = { action("speech-settings") }, primary = true, icon = Lucide.Settings2)
+                VoiceStatus(state, running)
+                if (!compact) Note(when {
+                    state.downloading -> "模型就绪后即可开始"
+                    phase == VoiceControl.Phase.Listening -> "说完稍作停顿，会自动识别"
+                    phase == VoiceControl.Phase.Recognizing -> "正在识别，文字随后显示"
+                    phase == VoiceControl.Phase.Answering || phase == VoiceControl.Phase.Speaking ->
+                        if (state.autoInterrupt) "可直接说话，或点按打断" else if (state.canInterrupt) "点按打断后可继续说话" else "请稍候"
+                    phase == VoiceControl.Phase.Waiting -> "说出唤醒词后开始对话"
+                    phase == VoiceControl.Phase.Stopping -> "正在结束本次语音"
+                    state.active -> "准备好后即可说话"
+                    !running -> "启动工作区后即可使用语音"
+                    !state.speechAvailable -> "可在语音设置中切换识别方式"
+                    state.error != null -> "可重新开始，已显示的对话会保留"
+                    else -> "点按开始后才会使用麦克风"
+                })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when {
+                        state.active -> {
+                            if (state.canInterrupt) Action("打断回答", { action("interrupt") }, Modifier.weight(1f),
+                                primary = true, icon = Lucide.Mic)
+                            Action(if (state.downloading) "取消下载" else "结束语音", { action("stop") }, Modifier.weight(1f),
+                                enabled = phase != VoiceControl.Phase.Stopping, danger = true, icon = Lucide.PhoneOff)
+                        }
+                        !running -> Action(if (busy) "正在启动…" else "启动服务", onStart, Modifier.weight(1f),
+                            enabled = !busy, primary = true, icon = Lucide.Play)
+                        !state.speechAvailable && state.speechModel != null ->
+                            Action("下载识别模型", { action("download-speech") }, Modifier.weight(1f), primary = true, icon = Lucide.Download)
+                        !state.speechAvailable -> Action("系统语音设置", { action("speech-settings") },
+                            Modifier.weight(1f), primary = true, icon = Lucide.Settings2)
+                        else -> Action(if (state.turns.isEmpty()) "开始语音" else "继续语音", { action("talk") },
+                            Modifier.weight(1f), primary = true, icon = Lucide.Mic)
+                    }
                 }
             }
         }
@@ -649,7 +701,7 @@ private fun VoicePending(label: String, text: String, user: Boolean) {
 }
 
 @Composable
-private fun VoiceStatus(state: VoiceControl.State) {
+private fun VoiceStatus(state: VoiceControl.State, running: Boolean) {
     val colors = MiuixTheme.colorScheme
     val tint by animateColorAsState(if (state.error != null) colors.error else if (state.active) colors.primary else colors.onSurfaceVariantSummary,
         animationSpec = AppMotion.color, label = "voice status")
@@ -668,7 +720,13 @@ private fun VoiceStatus(state: VoiceControl.State) {
     Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         icon?.let { Icon(it, contentDescription = null, modifier = Modifier.size(18.dp), tint = tint) }
-        Text(state.status, modifier = Modifier.weight(1f), fontSize = 14.sp, lineHeight = 22.sp,
+        Text(when {
+            state.active || state.error != null -> state.status
+            !running -> "工作区未启动"
+            !state.speechAvailable -> "识别服务未就绪"
+            state.turns.isNotEmpty() -> "语音已结束"
+            else -> "准备就绪"
+        }, fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Medium, color = colors.onSurface)
     }
 }
@@ -1124,8 +1182,8 @@ internal fun AssistantField(
 
 @Composable
 internal fun Panel(padding: Int = 16, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MiuixTheme.colorScheme.surfaceVariant)
-        .border(1.dp, MiuixTheme.colorScheme.outline, RoundedCornerShape(10.dp)).padding(padding.dp), content = content)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(MiuixTheme.colorScheme.surfaceVariant)
+        .border(1.dp, MiuixTheme.colorScheme.outline, RoundedCornerShape(15.dp)).padding(padding.dp), content = content)
 }
 
 @Composable
@@ -1149,8 +1207,8 @@ internal fun Action(
         animationSpec = AppMotion.color, label = "button focus")
     Button(onClick = onClick, modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .semantics { role = Role.Button }.onFocusChanged { focused = it.isFocused }
-        .border(if (focused && enabled) 2.dp else 1.dp, outline, RoundedCornerShape(8.dp)),
-        enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, cornerRadius = 8.dp,
+        .border(if (focused && enabled) 2.dp else 1.dp, outline, RoundedCornerShape(12.dp)),
+        enabled = enabled, minWidth = 48.dp, minHeight = 48.dp, cornerRadius = 12.dp,
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         indication = remember(foreground) { MiuixIndication(foreground) },
         colors = palette.copy(color = background, disabledColor = background,

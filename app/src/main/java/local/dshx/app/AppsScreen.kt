@@ -201,7 +201,7 @@ internal fun AppsSettings(running: Boolean, phoneRevision: Int, call: (String, J
     }
 
     Row(Modifier.fillMaxWidth().offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
-        LibraryIcon(Lucide.ChevronLeft, "返回设置总览", back, iconSize = 16)
+        LibraryIcon(Lucide.ChevronLeft, "返回", back, iconSize = 16)
         Text("微应用", modifier = Modifier.weight(1f).semantics { heading() }, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         LibraryIcon(Lucide.RotateCcw, if (loading) "正在刷新微应用" else "刷新微应用", { work { refresh() } }, enabled = !loading)
     }

@@ -64,6 +64,14 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
         output = VoiceOutput.settings(context),
         smallModel = smallModel.settings(), smallReady = smallReady(smallModel.settings()), customModel = smallModel.name())
         private set
+    // 只取消由语音页启动的对话，不影响在设置里单独开启的后台唤醒和下载。
+    internal var talkRequested = false
+    private var talkGeneration = -1L
+    internal fun leaveTalk() {
+        talkRequested = false
+        if (state.active && talkGeneration == generation) stop()
+    }
+
     private var version = 0L
     val generation get() = version
     private var stopped = AtomicBoolean(true)
@@ -160,7 +168,7 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
     fun select(session: String?) {
         val clean = session?.takeIf { it.matches(Regex("[A-Za-z0-9._:-]{1,128}")) }
         if (state.session == clean) return
-        if (state.active) stop()
+        if (state.active && !state.downloading) stop()
         update(state.copy(session = clean, draft = "", turns = emptyList(), error = null))
     }
 
@@ -222,6 +230,7 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
         if (mode == "send" && text.isEmpty()) return
         val current = ++version
         val cancel = AtomicBoolean(false); stopped = cancel
+        if (mode == "talk") talkGeneration = current
         var session = state.session
         val wake = wakeWord
         update(state.copy(active = true, error = null, status = "正在准备语音", phase = Phase.Preparing))
@@ -243,10 +252,11 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
                     if (cancel.get()) break
                     if (words.isBlank()) continue
                     val turn = UUID.randomUUID().toString()
-                    publish(current) { if (cancel.get()) it else it.recognized(turn, words) }
                     if (mode == "input") {
-                        publish(current) { it.copy(status = "已识别，可编辑后发送") }; break
+                        publish(current) { if (cancel.get()) it else it.copy(draft = words, status = "已识别，可编辑后发送") }
+                        break
                     }
+                    publish(current) { if (cancel.get()) it else it.recognized(turn, words) }
                     val reply = answer(words, turn, session, audio, cancel, current, mode != "send")
                     session = reply.first ?: session
                     next = reply.second

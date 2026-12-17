@@ -188,6 +188,9 @@ class Engine(private val context: Context, private val worker: Executor = Execut
     internal fun restartStatus(id: String): JSONObject = control.status(id)
     internal fun retryPort(): Boolean = portFallback.also { portFallback = false }
     internal fun cancelRestart() { control.cancel(); update(state) }
+    fun workspace(action: String): org.json.JSONObject =
+        (bridge ?: throw IllegalStateException("请先启动工作区。")).workspace(action)
+
     fun voice(action: String, data: org.json.JSONObject = org.json.JSONObject(),
               onEvent: ((org.json.JSONObject) -> Unit)? = null): org.json.JSONObject =
         (bridge ?: throw IllegalStateException("请先启动 dsh，再使用语音对话。" )).voice(action, data, onEvent)

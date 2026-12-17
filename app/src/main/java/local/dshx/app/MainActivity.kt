@@ -56,6 +56,30 @@ class MainActivity : ComponentActivity() {
     }
     internal fun installUpdate() { update.install(this) { updateInstaller.launch(it) } }
     private var pendingVoice: String? = null
+    private var dictating by mutableStateOf(false)
+    private var dictationError by mutableStateOf<String?>(null)
+    private var inputOwner: Long? = null
+
+    private fun closeDictation() {
+        if (pendingVoice == "input") pendingVoice = null
+        if (voice.generation == inputOwner && voice.state.active) voice.stop()
+        inputOwner = null
+        dictating = false
+        dictationError = null
+    }
+
+    private fun insertDraft() {
+        val view = browser ?: return
+        val text = voice.state.draft
+        if (!chatVisible || browserInstance != engine.state.url || text.isBlank() ||
+            !sameOrigin(browserInstance.orEmpty(), view.url.orEmpty())) return
+        view.evaluateJavascript("window.dshxInsertDraft?.(${JSONObject.quote(text)})") { result ->
+            if (dictating && browser === view) {
+                if (result == "true") closeDictation()
+                else dictationError = "输入框已变化，请复制文字后手动粘贴。"
+            }
+        }
+    }
     private val modelPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val name = runCatching {
@@ -280,7 +304,14 @@ class MainActivity : ComponentActivity() {
                 memoryStore = memoryStore, onMemory = engine::memory,
                 onHosting = engine::hosting,
                 onApps = engine::apps, onCreateApp = engine::createApp,
-                onOpenSession = { session -> state.url?.let { webView(it).loadUrl(chatUrl(it, session)) } },
+                onWorkspace = engine::workspace,
+                onOpenSession = { session ->
+                    state.url?.let { instance ->
+                        pageError = null
+                        voice.select(session)
+                        if (browserInstance == instance && browser != null) webView(instance).loadUrl(chatUrl(instance, session))
+                    }
+                },
                 knowledgeStore = engine.knowledgeStore, onKnowledge = engine::knowledge,
                 knowledgePicking = knowledgePicking, onKnowledgeFile = ::knowledgeFile,
                 libraryStore = libraryStore, libraryRevision = libraryRevision, libraryBusy = libraryBusy,
@@ -295,9 +326,11 @@ class MainActivity : ComponentActivity() {
                 chat = { modifier, current ->
                     DisposableEffect(current) {
                         chatVisible = current
-                        onDispose { chatVisible = false }
+                        onDispose { chatVisible = false; if (current) closeDictation() }
                     }
                     state.url?.let { instance -> AndroidView(modifier = modifier, factory = { webView(instance) }) }
+                    if (current && dictating) DictationDialog(voiceState, dictationError,
+                        start = { voiceAction("input") }, insert = ::insertDraft, close = ::closeDictation)
                 },
                 canSwipeChat = { direction ->
                     val scrolls = if (direction > 0) chatScrollLeft else chatScrollRight
@@ -401,6 +434,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun voiceAction(action: String) {
+        if (action == "leave-talk") {
+            if (pendingVoice == "talk") pendingVoice = null
+            voice.leaveTalk()
+            return
+        }
         if (action == "stop") { voice.stop(); return }
         if (action == "interrupt") { voice.interruptAnswer(); return }
         if (voice.state.active) return
@@ -423,6 +461,16 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED && action != "send") {
             pendingVoice = action; microphone.launch(Manifest.permission.RECORD_AUDIO); return
         }
+        if (action == "input") {
+            if (dictating && chatVisible) {
+                dictationError = null
+                voice.draft("")
+                voice.start("input")
+                inputOwner = voice.generation
+            }
+            return
+        }
+        if (action == "talk") voice.talkRequested = true
         startForegroundService(Intent(this, VoiceService::class.java).setAction(action))
     }
 
@@ -443,6 +491,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         accessibility.setFocused(false)
         engine.phone.device.detach(this)
+        if (dictating && inputOwner != null && voice.state.active) closeDictation()
         super.onPause()
     }
 
@@ -567,6 +616,17 @@ class MainActivity : ComponentActivity() {
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.url.toString() == "dshx://dictate") {
+                            if (chatVisible && request.isForMainFrame && request.hasGesture() && browser === view &&
+                                engine.state.url == instance && sameOrigin(instance, view.url.orEmpty())) {
+                                if (voice.state.active) Toast.makeText(this@MainActivity, "请先结束当前语音任务。", Toast.LENGTH_SHORT).show()
+                                else {
+                                    voice.draft("")
+                                    dictating = true
+                                }
+                            }
+                            return true
+                        }
                         val action = engineLink(request.url.toString())
                         if (action != null) {
                             if (request.isForMainFrame && request.hasGesture() && browser === view &&
@@ -584,6 +644,7 @@ class MainActivity : ComponentActivity() {
                     override fun onPageFinished(view: WebView, url: String) {
                         if (engine.state.url != instance || !sameOrigin(instance, url)) return
                         val css = assets.open("chat.css").bufferedReader().use { it.readText() }
+                        val dictation = assets.open("dictation.js").bufferedReader().use { it.readText() }
                         view.evaluateJavascript("""
                             (() => {
                                 if (document.getElementById('dshx-chat-layout')) return;
@@ -606,10 +667,12 @@ class MainActivity : ComponentActivity() {
                                     }
                                     window.DshxVoice.scrolls(left, right);
                                 }, { capture: true, passive: true });
+                                $dictation
                                 let selected;
                                 const syncVoice = () => {
                                     try {
                                         const session = JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId || '';
+                                        window.dshxSyncInput();
                                         if (selected !== session && window.DshxVoice.selected(session)) selected = session;
                                     } catch {}
                                 };

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { policyHost } from './host.mjs';
+import { isTunnelSession, policyHost } from './host.mjs';
 
 export const name = 'dshx-android-engine';
 export const inject = ['tools', 'agents'];
@@ -87,7 +87,34 @@ export async function callEngine(ctx, host, action, args, exec) {
   return { ...clean(result), ...(action === 'status' ? { stableUrl } : {}) };
 }
 
+// 仅供原生工作台使用，复用网页的可见会话列表，不读取消息正文。
+export async function workspaceSessions(ctx, action) {
+  const controller = ctx.get('sessionController');
+  const registry = ctx.get('workspaceRegistry');
+  if (!controller || !registry) throw new Error('工作区尚未就绪。');
+  if (action === 'create') {
+    const home = registry.list().find(item => item.path === process.env.DSHX_WORKSPACE);
+    const { sessionId } = await controller.create(home ? { workspaceId: home.id } : {});
+    return { sessionId };
+  }
+  if (action !== 'list') throw new Error('未知工作台操作。');
+  const { items } = await controller.list({}, AbortSignal.timeout(10000));
+  const archived = new Set(registry.archivedSessionIds);
+  const visible = items.filter(row => !row.blank && row.origin !== 'subagent' && !archived.has(row.sessionId) &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(row.sessionId) && !isTunnelSession(row.sessionId));
+  return {
+    total: visible.length,
+    items: visible.slice(0, 100).map(({ sessionId, projections, updatedAt, running }) => ({
+      sessionId, updatedAt, running,
+      title: String(projections?.values?.title ?? '').trim().slice(0, 120),
+    })),
+  };
+}
+
 export async function apply(ctx) {
+  const workspace = action => workspaceSessions(ctx, action);
+  policyHost.workspace = workspace;
+  ctx.effect(() => () => { if (policyHost.workspace === workspace) policyHost.workspace = undefined; });
   const require = createRequire(new URL('./lib/node_modules/package.json', import.meta.url));
   const { defineTool } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-tools')));
   for (const definition of engineTools) ctx.tools.register(defineTool({ ...definition,

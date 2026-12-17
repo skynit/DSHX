@@ -66,9 +66,8 @@ internal fun LibraryScreen(
     knowledge: KnowledgeStore, transfer: KnowledgeStore.Transfer, picking: Boolean,
     onKnowledge: (String, JSONObject) -> JSONObject, onKnowledgeFile: (String, JSONObject) -> Unit,
     store: LibraryStore, revision: Int, busy: Boolean, message: String?, file: (String, String?) -> Unit,
-    visible: Boolean = true,
+    visible: Boolean, tab: String, select: (String) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf("documents") }
     val pages = rememberSaveableStateHolder()
     val colors = MiuixTheme.colorScheme
     Column(modifier.background(colors.surface).safeDrawingPadding().imePadding().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -83,7 +82,7 @@ internal fun LibraryScreen(
                 val selected = tab == id
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
                     .selectionBackground(selected)
-                    .selectable(selected, role = Role.Tab, onClick = { tab = id })
+                    .selectable(selected, role = Role.Tab, onClick = { select(id) })
                     .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(title, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

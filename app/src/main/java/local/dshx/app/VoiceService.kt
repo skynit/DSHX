@@ -56,7 +56,14 @@ class VoiceService : Service() {
         start = startId
         if (intent?.action == "stop") { voice.stop(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         else {
-            voice.start(intent?.action ?: "talk"); owner = voice.generation; started = true
+            val action = intent?.action
+            if (action == null || (action == "talk" && !voice.talkRequested)) {
+                if (!started || !voice.state.active) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelfResult(startId) }
+                return START_NOT_STICKY
+            }
+            if (action == "talk") voice.talkRequested = false
+            voice.start(action)
+            owner = voice.generation; started = true
             if (!voice.state.active) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelfResult(startId) }
             else if (wake == null) {
                 wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DSHX:voice").apply { acquire() }
