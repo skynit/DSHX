@@ -25,6 +25,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,8 +34,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URI
 
@@ -44,8 +44,7 @@ class MainActivity : ComponentActivity() {
     private var phoneRevision by mutableIntStateOf(0)
     private var startup by mutableStateOf(true)
     private var enginePage by mutableStateOf<String?>(null)
-    private var accessibilityNotice by mutableStateOf(false)
-    private var accessibilityHandled = false
+    @Volatile private var chatDark = false
     private val accessibility get() = (application as DshApp).accessibility
     private val engine get() = (application as DshApp).engine
     private val voice get() = (application as DshApp).voice
@@ -68,9 +67,8 @@ class MainActivity : ComponentActivity() {
         dictationError = null
     }
 
-    private fun insertDraft() {
+    private fun insertDraft(text: String) {
         val view = browser ?: return
-        val text = voice.state.draft
         if (!chatVisible || browserInstance != engine.state.url || text.isBlank() ||
             !sameOrigin(browserInstance.orEmpty(), view.url.orEmpty())) return
         view.evaluateJavascript("window.dshxInsertDraft?.(${JSONObject.quote(text)})") { result ->
@@ -241,14 +239,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.action == SHOW_VOICE) enginePage = "voice"
         if (intent.action == Intent.ACTION_VIEW && engineLink(intent.dataString.orEmpty()) == "chat") enginePage = "chat"
         startup = savedInstanceState?.getBoolean("startup", true) ?: true
-        accessibilityHandled = savedInstanceState?.getBoolean("accessibilityHandled") ?: false
-        lifecycleScope.launch {
-            accessibility.state.collect { state ->
-                accessibilityNotice = !accessibilityHandled && state.needsPermission
-            }
-        }
         backupPicking = savedInstanceState?.getBoolean("backupPicking") ?: false
         knowledgePicking = savedInstanceState?.getBoolean("knowledgePicking") ?: false
         knowledgePick = savedInstanceState?.getString("knowledgePick")
@@ -262,6 +255,8 @@ class MainActivity : ComponentActivity() {
             var state by remember { mutableStateOf(engine.state) }
             var tunnelChatState by remember { mutableStateOf(tunnelChat.state) }
             var theme by remember { mutableStateOf(preferences.getString("theme", "system") ?: "system") }
+            val dark = isDarkTheme(theme, isSystemInDarkTheme())
+            SideEffect { syncChatTheme(dark) }
             var voiceState by remember { mutableStateOf(voice.state) }
             DisposableEffect(voice) {
                 val listener: (VoiceControl.State) -> Unit = { next ->
@@ -321,8 +316,6 @@ class MainActivity : ComponentActivity() {
                 voice = voice, voiceState = voiceState, onVoice = ::voiceAction,
                 onPhonePermission = ::phonePermission,
                 startup = startup, onStartupFinished = { startup = false },
-                accessibilityNotice = accessibilityNotice,
-                onAccessibilityDismiss = { accessibilityHandled = true; accessibilityNotice = false },
                 chat = { modifier, current ->
                     DisposableEffect(current) {
                         chatVisible = current
@@ -330,7 +323,9 @@ class MainActivity : ComponentActivity() {
                     }
                     state.url?.let { instance -> AndroidView(modifier = modifier, factory = { webView(instance) }) }
                     if (current && dictating) DictationDialog(voiceState, dictationError,
-                        start = { voiceAction("input") }, insert = ::insertDraft, close = ::closeDictation)
+                        start = { draft -> voice.draft(draft); voiceAction("input") },
+                        insert = ::insertDraft, close = ::closeDictation,
+                        setup = { closeDictation(); enginePage = "voice" })
                 },
                 canSwipeChat = { direction ->
                     val scrolls = if (direction > 0) chatScrollLeft else chatScrollRight
@@ -350,6 +345,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == SHOW_VOICE) enginePage = "voice"
         if (intent.action == Intent.ACTION_VIEW && engineLink(intent.dataString.orEmpty()) == "chat") {
             enginePage = "chat"
             if (!engine.active && !engine.state.busy) startEngine()
@@ -424,7 +420,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("startup", startup)
-        outState.putBoolean("accessibilityHandled", accessibilityHandled)
         outState.putBoolean("backupPicking", backupPicking)
         outState.putBoolean("knowledgePicking", knowledgePicking)
         outState.putString("knowledgePick", knowledgePick)
@@ -464,7 +459,6 @@ class MainActivity : ComponentActivity() {
         if (action == "input") {
             if (dictating && chatVisible) {
                 dictationError = null
-                voice.draft("")
                 voice.start("input")
                 inputOwner = voice.generation
             }
@@ -530,11 +524,7 @@ class MainActivity : ComponentActivity() {
                 "usage_access" -> startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 "dnd_access" -> startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                 "write_settings" -> startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
-                "accessibility" -> {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    accessibilityHandled = true
-                    accessibilityNotice = false
-                }
+                "accessibility" -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 "location" -> phonePermissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                 "torch" -> phonePermissions.launch(arrayOf(Manifest.permission.CAMERA))
                 "steps" -> if (Build.VERSION.SDK_INT >= 29) phonePermissions.launch(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION))
@@ -548,6 +538,17 @@ class MainActivity : ComponentActivity() {
         } catch (_: RuntimeException) { Toast.makeText(this, "无法打开系统授权页面，请检查系统设置。", Toast.LENGTH_LONG).show() }
     }
 
+    private fun syncChatTheme(dark: Boolean) {
+        if (chatDark == dark) return
+        chatDark = dark
+        val view = browser ?: return
+        view.setBackgroundColor(AppColors(dark).surface)
+        val instance = browserInstance ?: return
+        if (engine.state.url == instance && sameOrigin(instance, view.url.orEmpty())) {
+            view.evaluateJavascript("window.dispatchEvent(new Event('dshx-appearance'))", null)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun webView(instance: String): WebView {
         if (browserInstance != instance || browser == null) {
@@ -557,6 +558,7 @@ class MainActivity : ComponentActivity() {
             browserInstance = instance
             pageError = null
             browser = WebView(this).apply {
+                setBackgroundColor(AppColors(chatDark).surface)
                 // The upstream page uses a 100% height root. WebView's default
                 // wrap-content measurement collapses that root to zero height.
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -576,6 +578,7 @@ class MainActivity : ComponentActivity() {
                     false
                 }
                 addJavascriptInterface(object {
+                    @JavascriptInterface fun appearance(): String = if (chatDark) "dark" else "light"
                     @JavascriptInterface fun scrolls(left: Boolean, right: Boolean) {
                         if (browser === this@apply && browserInstance == instance) {
                             chatScrollLeft = left
@@ -723,6 +726,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val SHOW_VOICE = "local.dshx.app.SHOW_VOICE"
         /** 稳定入口只选择本机页面；重启动作仅接受网页中真实点击产生的导航。 */
         internal fun engineLink(target: String): String? = runCatching {
             val uri = URI(target)

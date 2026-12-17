@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,7 +17,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -50,6 +56,11 @@ internal enum class Shortcut(val title: String, val icon: ImageVector) {
     }
 }
 
+internal fun List<Shortcut>.moveTool(from: Int, to: Int): List<Shortcut> {
+    if (from !in indices) return this
+    return toMutableList().apply { add(to.coerceIn(indices), removeAt(from)) }
+}
+
 private data class RecentChat(val id: String, val title: String, val updated: Long, val running: Boolean)
 
 private enum class HomeDialog { Tools, Manage, History }
@@ -63,11 +74,17 @@ internal fun Workspace(
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("workspace", Context.MODE_PRIVATE) }
     var tools by remember { mutableStateOf(Shortcut.read(preferences.getString("tools", null))) }
+    var pins by remember { mutableStateOf(preferences.getStringSet("pinned", null).orEmpty().toSet()) }
+    fun togglePin(id: String) {
+        pins = if (id in pins) pins - id else pins + id
+        preferences.edit().putStringSet("pinned", pins).apply()
+    }
     val colors = MiuixTheme.colorScheme
     val running = state.url != null
     val ready = running && state.policy.connected
     var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     var recent by remember(state.url) { mutableStateOf<List<RecentChat>?>(null) }
+    val ordered = remember(recent, pins) { recent.orEmpty().sortedByDescending { it.id in pins } }
     var total by remember(state.url) { mutableIntStateOf(0) }
     var failed by remember(state.url) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
@@ -113,21 +130,22 @@ internal fun Workspace(
     Panel {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tint = if (running) LocalStatusColor.current else colors.onSurfaceVariantSummary
+                val tint = if (ready) LocalStatusColor.current else colors.onSurfaceVariantSummary
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(7.dp).background(tint, CircleShape))
-                    Text(if (ready && !state.busy) "引擎运行中" else state.phase, color = tint, fontSize = 13.sp)
+                    Text(if (ready && !state.busy) "工作区已就绪" else state.phase, color = tint,
+                        fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text(if (ready) "工作区已就绪" else if (state.busy || running) "正在准备工作区" else "本机工作区",
-                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                if (ready && !webReady) Note("请更新 Android System WebView 后使用对话。")
+                else if (ready && !state.busy && recent?.isEmpty() == true) Note("首次使用可在对话页配置模型。")
             }
-            WhaleScene(remember { Animatable(1f) }, remember { Animatable(0.55f) }, Modifier.size(98.dp, 80.dp))
+            WhaleScene(remember { Animatable(1f) }, remember { Animatable(0.55f) }, Modifier.size(78.dp, 60.dp))
         }
         if (!running || state.busy) Note(state.message)
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (running) {
-                Action(if (creating) "创建中…" else "新建对话", ::create, Modifier.weight(1f),
+                Action(if (!webReady) "查看要求" else if (creating) "创建中…" else "新建对话", ::create, Modifier.weight(1f),
                     enabled = ready && !creating && !state.busy, primary = true, icon = Lucide.Plus)
                 Action("语音对话", voice, Modifier.weight(1f), enabled = !state.busy, icon = Lucide.AudioLines)
             } else {
@@ -171,9 +189,9 @@ internal fun Workspace(
             failed -> LinkRow("重新加载", "暂时无法读取对话，点此重试。") { retry++ }
             recent == null -> Column(Modifier.padding(16.dp)) { Note("正在读取对话…") }
             recent.isNullOrEmpty() -> LinkRow("模型与会话", "还没有对话，前往配置模型或开始提问。", chat)
-            else -> recent.orEmpty().take(3).forEachIndexed { index, entry ->
+            else -> ordered.take(3).forEachIndexed { index, entry ->
                 if (index > 0) Box(Modifier.padding(start = 62.dp, end = 14.dp)) { Divider() }
-                ChatRow(entry) { open(entry.id) }
+                ChatRow(entry, entry.id in pins, { togglePin(entry.id) }) { open(entry.id) }
             }
         }
     }
@@ -191,7 +209,32 @@ internal fun Workspace(
                     close()
                 }, Modifier.fillMaxWidth(), enabled = selection.isNotEmpty(), primary = true)
             }) {
-                Note("选择 1 至 4 个工具，按点选顺序排列。取消后重新选择可移到末尾。")
+                Note("选择 1 至 4 个工具。左右拖动下方图标排序，点按可移到首位。")
+                Row(Modifier.fillMaxWidth()) {
+                    selection.forEachIndexed { index, tool ->
+                        key(tool) {
+                            var drag by remember { mutableFloatStateOf(0f) }
+                            Column(Modifier.weight(1f).zIndex(if (drag == 0f) 0f else 1f)
+                                .pointerInput(selection) {
+                                    detectHorizontalDragGestures(
+                                        onDragCancel = { drag = 0f },
+                                        onDragEnd = {
+                                            val destination = index + (drag / size.width.coerceAtLeast(1)).roundToInt()
+                                            selection = selection.moveTool(index, destination)
+                                            drag = 0f
+                                        },
+                                    ) { change, amount -> change.consume(); drag += amount }
+                                }
+                                .graphicsLayer { translationX = drag }
+                                .clickable(role = Role.Button, onClickLabel = "移到首位") { selection = selection.moveTool(index, 0) }
+                                .padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                ToolIcon(tool)
+                                Text(tool.title, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+                Divider()
                 Shortcut.entries.forEach { tool ->
                     val index = selection.indexOf(tool)
                     val enabled = index >= 0 || selection.size < 4
@@ -221,8 +264,8 @@ internal fun Workspace(
         }
         HomeDialog.History -> MemoryDialog("对话历史", close, scroll = false) {
             val search = rememberTextFieldState()
-            AssistantField("搜索标题", search, 120, false, 1)
-            val rows = recent.orEmpty().filter { it.title.contains(search.text.toString().trim(), ignoreCase = true) }
+            LibrarySearch(search, "搜索对话标题")
+            val rows = ordered.filter { it.title.contains(search.text.toString().trim(), ignoreCase = true) }
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 if (rows.isEmpty()) item {
                     Note(when {
@@ -232,9 +275,11 @@ internal fun Workspace(
                         else -> "暂无匹配的对话"
                     })
                 }
-                items(rows, key = { it.id }) { entry -> ChatRow(entry) { close(); open(entry.id) } }
+                items(rows, key = { it.id }) { entry ->
+                    ChatRow(entry, entry.id in pins, { togglePin(entry.id) }, showPin = true) { close(); open(entry.id) }
+                }
             }
-            if (total > recent.orEmpty().size) Note("显示最近 100 条，更多历史可在对话页查看。")
+            if (total > recent.orEmpty().size) Note("仅在最近 100 条内置顶，更多历史可在对话页查看。")
             Action("前往对话页", { close(); chat() }, Modifier.fillMaxWidth(), enabled = running)
         }
         null -> Unit
@@ -268,7 +313,7 @@ private fun ToolIcon(tool: Shortcut) {
 }
 
 @Composable
-private fun ChatRow(entry: RecentChat, click: () -> Unit) {
+private fun ChatRow(entry: RecentChat, pinned: Boolean, pin: () -> Unit, showPin: Boolean = false, click: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     val time = Instant.ofEpochMilli(entry.updated).atZone(ZoneId.systemDefault())
     val today = LocalDate.now()
@@ -277,16 +322,20 @@ private fun ChatRow(entry: RecentChat, click: () -> Unit) {
         today.minusDays(1) -> "昨天"
         else -> time.format(DateTimeFormatter.ofPattern(if (time.year == today.year) "M月d日" else "yyyy.MM.dd"))
     }
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = click).heightIn(min = 64.dp)
+    val pinLabel = if (pinned) "取消置顶" else "置顶对话"
+    Row(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onClick = click, onLongClickLabel = pinLabel,
+        onLongClick = pin).heightIn(min = 64.dp)
         .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(36.dp).background(colors.secondary, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Icon(Lucide.MessageSquareText, null, Modifier.size(19.dp), tint = colors.onSurfaceVariantSummary)
+            Icon(if (pinned) Lucide.Pin else Lucide.MessageSquareText, if (pinned) "已置顶" else null,
+                Modifier.size(19.dp), tint = if (pinned) colors.primary else colors.onSurfaceVariantSummary)
         }
         Column(Modifier.weight(1f)) {
             Text(entry.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (entry.running) Note("正在回答…")
         }
         Text(label, fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
+        if (showPin) LibraryIcon(if (pinned) Lucide.PinOff else Lucide.Pin, pinLabel, pin)
     }
 }

@@ -69,6 +69,7 @@ internal fun LibraryScreen(
     visible: Boolean, tab: String, select: (String) -> Unit,
 ) {
     val pages = rememberSaveableStateHolder()
+    val query = rememberTextFieldState()
     val colors = MiuixTheme.colorScheme
     Column(modifier.background(colors.surface).safeDrawingPadding().imePadding().padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -105,9 +106,9 @@ internal fun LibraryScreen(
             pages.SaveableStateProvider(shownTab) {
                 val active = visible && shownTab == tab
                 when (shownTab) {
-                    "documents" -> KnowledgeSettings(knowledge, running, active, transfer, picking, onKnowledge, onKnowledgeFile)
-                    "memory" -> MemorySettings(memory, running, active, onMemory)
-                    else -> LibraryFiles(store, shownTab == "skills", active, revision, busy, message, file, running, transfer, onKnowledge, onKnowledgeFile)
+                    "documents" -> KnowledgeSettings(query, knowledge, running, active, transfer, picking, onKnowledge, onKnowledgeFile)
+                    "memory" -> MemorySettings(query, memory, running, active, onMemory)
+                    else -> LibraryFiles(query, store, shownTab == "skills", active, revision, busy, message, file, running, transfer, onKnowledge, onKnowledgeFile)
                 }
             }
         }
@@ -137,6 +138,11 @@ internal fun LibraryIcon(icon: ImageVector, label: String, onClick: () -> Unit, 
 @Composable
 internal fun LibrarySearch(state: TextFieldState, label: String, submit: (() -> Unit)? = null) {
     val colors = MiuixTheme.colorScheme
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    fun search() {
+        focus.clearFocus()
+        if (state.text.isNotBlank()) submit?.invoke()
+    }
     var focused by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHigh)
         .border(1.dp, if (focused) colors.primary else colors.outline, RoundedCornerShape(8.dp))
@@ -146,12 +152,12 @@ internal fun LibrarySearch(state: TextFieldState, label: String, submit: (() -> 
             .semantics { contentDescription = label }.padding(horizontal = 10.dp, vertical = 12.dp),
             lineLimits = TextFieldLineLimits.SingleLine, cursorBrush = SolidColor(colors.primary),
             textStyle = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, color = colors.onSurface),
-            onKeyboardAction = { submit?.invoke() },
+            onKeyboardAction = { search() },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
             decorator = { inner -> Box { if (state.text.isBlank()) Text(label, fontSize = 14.sp, color = colors.onSurfaceVariantSummary); inner() } })
-        if (submit != null) LibraryIcon(Lucide.ArrowRight, "搜索", submit, state.text.isNotBlank())
-        else if (state.text.isNotBlank()) LibraryIcon(Lucide.X, "清除筛选", { state.setTextAndPlaceCursorAtEnd("") })
-        else Spacer(Modifier.width(12.dp))
+        if (state.text.isNotEmpty()) LibraryIcon(Lucide.X, "清除搜索", { state.setTextAndPlaceCursorAtEnd("") })
+        if (submit != null) LibraryIcon(Lucide.ArrowRight, "搜索正文", ::search, state.text.isNotBlank())
+        else if (state.text.isEmpty()) Spacer(Modifier.width(12.dp))
     }
 }
 
@@ -216,7 +222,7 @@ internal fun LibraryRow(icon: ImageVector, title: String, summary: String, detai
 
 @Composable
 private fun LibraryFiles(
-    store: LibraryStore, skills: Boolean, visible: Boolean, revision: Int, busy: Boolean, message: String?,
+    query: TextFieldState, store: LibraryStore, skills: Boolean, visible: Boolean, revision: Int, busy: Boolean, message: String?,
     file: (String, String?) -> Unit, running: Boolean, transfer: KnowledgeStore.Transfer,
     call: (String, JSONObject) -> JSONObject, knowledgeFile: (String, JSONObject) -> Unit,
 ) {
@@ -231,7 +237,6 @@ private fun LibraryFiles(
     var collections by remember { mutableStateOf<List<KnowledgeStore.Collection>>(emptyList()) }
     var collection by rememberSaveable { mutableStateOf("") }
     var preview by remember { mutableStateOf<String?>(null) }
-    val query = rememberTextFieldState()
     val name = rememberTextFieldState()
     val description = rememberTextFieldState()
     val body = rememberTextFieldState()

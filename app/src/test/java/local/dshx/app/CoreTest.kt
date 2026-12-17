@@ -1522,25 +1522,24 @@ class CoreTest {
         assertFalse(control.accessibilityEnabled())
     }
 
-    @Test fun accessibilityNoticeChecksOnReturnAndSettingsUseTheSystemPage() {
+    @Test fun accessibilitySettingsOpenOnlyOnRequest() {
         val page = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = page.get()
         try {
-            assertTrue(ReflectionHelpers.callInstanceMethod<Boolean>(activity, "getAccessibilityNotice"))
+            assertNull(shadowOf(activity).nextStartedActivity)
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "phonePermission",
                 ReflectionHelpers.ClassParameter.from(String::class.java, "accessibility"))
             assertEquals(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS, shadowOf(activity).nextStartedActivity.action)
-            assertFalse(ReflectionHelpers.callInstanceMethod<Boolean>(activity, "getAccessibilityNotice"))
             page.pause().resume()
-            assertFalse(ReflectionHelpers.callInstanceMethod<Boolean>(activity, "getAccessibilityNotice"))
+            assertNull(shadowOf(activity).nextStartedActivity)
         } finally { page.pause().stop().destroy() }
     }
 
-    @Test fun accessibilityNoticeFollowsAuthorizationAndConnectionWhileThePageIsOpen() {
+    @Test fun accessibilityStatusFollowsAuthorizationAndConnectionWhileThePageIsOpen() {
         val page = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val activity = page.get()
         val main = shadowOf(Looper.getMainLooper())
-        fun notice() = ReflectionHelpers.callInstanceMethod<Boolean>(activity, "getAccessibilityNotice")
+        fun needsPermission() = (activity.application as DshApp).accessibility.state.value.needsPermission
         val key = android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         val own = android.content.ComponentName(activity, PhoneService::class.java).flattenToShortString()
         fun setServices(value: String) {
@@ -1549,20 +1548,20 @@ class CoreTest {
         }
         try {
             main.idle()
-            assertTrue(notice())
+            assertTrue(needsPermission())
             setServices(own)
-            assertFalse(notice())
+            assertFalse(needsPermission())
             setServices("another.app/.Reader")
-            assertTrue(notice())
+            assertTrue(needsPermission())
             val service = phoneService()
             try {
                 main.idle()
-                assertFalse(notice())
+                assertFalse(needsPermission())
                 page.pause().resume()
-                assertFalse(notice())
+                assertFalse(needsPermission())
             } finally { service.destroy() }
             main.idle()
-            assertTrue(notice())
+            assertTrue(needsPermission())
         } finally { page.pause().stop().destroy() }
     }
 
@@ -1571,6 +1570,72 @@ class CoreTest {
         assertEquals(Shortcut.read(null), Shortcut.read("removed"))
         assertEquals(listOf(Shortcut.Logs, Shortcut.Memory, Shortcut.Files, Shortcut.Tasks),
             Shortcut.read("Logs,Memory,Logs,unknown,Files,Tasks,Phone"))
+    }
+
+    @Test fun workspaceToolMovesKeepAllItemsAndClampToEdges() {
+        val tools = Shortcut.read(null)
+        val moved = tools.moveTool(0, 8)
+        assertEquals(tools.drop(1) + tools.first(), moved)
+        assertEquals(tools, moved.moveTool(3, -2))
+        assertEquals(tools, tools.moveTool(1, 1))
+        assertEquals(tools, tools.moveTool(-1, 1))
+    }
+
+    @Test fun explicitAppThemeWinsOverSystemAndSystemModeTracksBothDirections() {
+        assertTrue(isDarkTheme("dark", false))
+        assertFalse(isDarkTheme("light", true))
+        assertTrue(isDarkTheme("system", true))
+        assertFalse(isDarkTheme("system", false))
+    }
+
+    @Test fun settingSearchIncludesFeaturesAndAlternateNames() {
+        assertTrue(AppPage.Settings.matchesSetting("夜间"))
+        assertTrue(AppPage.VoiceOptions.matchesSetting("asr"))
+        assertTrue(AppPage.Permissions.matchesSetting("无障碍"))
+        assertTrue(AppPage.Library.matchesSetting("记忆"))
+        assertTrue(AppPage.Tasks.matchesSetting(""))
+        assertFalse(AppPage.Update.matchesSetting("麦克风"))
+    }
+
+    @Test fun inboxMarksIgnoreOwnAndControlMessagesAndStayLocalToTheEndpoint() {
+        val app = RuntimeEnvironment.getApplication()
+        val text = ChatMessage.text("session", 1, ChatSenderRole.VISITOR, "peer", "你好")
+        val chat = TunnelChatConversationSnapshot("session", "peer", false, true, false, false,
+            ConversationMode.AI, 0, listOf(text))
+        fun marks(endpoint: String) = InboxMarks(app, "https://example.org", endpoint)
+        val inbox = marks("local")
+        assertTrue(inbox.unread(chat))
+        inbox.markRead(chat)
+        inbox.togglePin(chat)
+        val again = marks("local")
+        assertTrue(again.pinned(chat))
+        assertFalse(again.unread(chat))
+        assertFalse(again.unread(chat.copy(messages = listOf(text, text.copy(messageId = "own", senderEndpointId = "local"),
+            text.copy(messageId = "event", kind = ChatMessageKind.CONVERSATION_EVENT)))))
+        val attachment = ChatAttachment("image", "photo.png", "image/png", 1024, "0".repeat(64))
+        val image = text.copy(messageId = "image", kind = ChatMessageKind.IMAGE,
+            payload = JSONObject().put("attachment", attachment.toJson()))
+        assertTrue(again.unread(chat.copy(messages = listOf(text, image))))
+        assertTrue(marks("other").unread(chat))
+        assertFalse(marks("other").pinned(chat))
+        again.togglePin(chat)
+        assertFalse(again.pinned(chat))
+    }
+
+    @Test fun keepTalkingRequiresOptInAndStillCancelsPendingRequests() {
+        val app = RuntimeEnvironment.getApplication()
+        val voice = VoiceControl(app, Engine(app))
+        assertFalse(voice.keepTalking)
+        voice.keepTalking = true
+        try {
+            voice.talkRequested = true
+            ReflectionHelpers.setField(voice, "state", VoiceControl.State(active = true, phase = VoiceControl.Phase.Listening))
+            ReflectionHelpers.setField(voice, "talkGeneration", voice.generation)
+            voice.leaveTalk()
+            assertFalse(voice.talkRequested)
+            assertTrue(voice.talking)
+            assertEquals(VoiceControl.Phase.Listening, voice.state.phase)
+        } finally { voice.keepTalking = false }
     }
 
     @Test fun leavingVoiceCancelsOnlyTheCurrentForegroundConversation() {

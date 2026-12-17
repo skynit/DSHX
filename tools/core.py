@@ -222,6 +222,25 @@ def build(abi):
               "\t\t\tapply$2(ctx, config.office);",
               "\t\t\t// Office conversion is not bundled on Android.")
 
+        # 仅内嵌对话读取应用主题。继续由上游应用颜色，不修改网页的持久化偏好。
+        patch("@deepseek-ai/dsh-client-ui-theme/lib/index.js",
+              'const preference = ${JSON.stringify(preference)}',
+              'const preference = globalThis.DshxVoice?.appearance?.() ?? ${JSON.stringify(preference)}')
+        theme = "@deepseek-ai/dsh-client-ui-theme/lib/client.js"
+        patch(theme, '\tthis.preference = DEFAULT_PREFERENCE;',
+              '\tthis.preference = DEFAULT_PREFERENCE;\n'
+              '\t\t\t\tif (globalThis.DshxVoice?.appearance) ctx.effect(() => {\n'
+              '\t\t\t\t\tconst sync = () => this.publish();\n'
+              '\t\t\t\t\twindow.addEventListener("dshx-appearance", sync);\n'
+              '\t\t\t\t\treturn () => window.removeEventListener("dshx-appearance", sync);\n'
+              '\t\t\t\t}, "Android theme");')
+        patch(theme, 'if (this.preference === id) return;',
+              'if (globalThis.DshxVoice?.appearance || this.preference === id) return;')
+        patch(theme, 'const resolvedId = this.preference === "system" ?',
+              'const appearance = globalThis.DshxVoice?.appearance?.();\n'
+              '\t\t\t\tconst resolvedId = appearance === "dark" || appearance === "light" ? appearance : this.preference === "system" ?')
+        patch(theme, 'preference: this.preference,', 'preference: appearance ?? this.preference,')
+
         # Android 没有桌面 Documents 目录；仍由上游负责首次登记、持久化和历史检查。
         patch("@deepseek-ai/dsh-api-workspace-controller/lib/index.js",
               '\tsignal.throwIfAborted();\n\tlet directory = documentsDirectory;',

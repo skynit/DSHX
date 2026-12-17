@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -100,6 +102,7 @@ import com.composables.icons.lucide.Paperclip
 import com.composables.icons.lucide.Infinity
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessagesSquare
+import com.composables.icons.lucide.Pin
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Send
@@ -123,9 +126,53 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** 仅保存在本机，不向对端发送已读回执。 */
+internal class InboxMarks(context: android.content.Context, origin: String, endpoint: String) {
+    private val scope = java.util.UUID.nameUUIDFromBytes("$origin/$endpoint".toByteArray())
+    private val prefs = context.getSharedPreferences("inbox-$scope", android.content.Context.MODE_PRIVATE)
+    private var pins by mutableStateOf(prefs.getStringSet("pins", null).orEmpty().toSet())
+    private val read = androidx.compose.runtime.mutableStateMapOf<String, String>()
+
+    fun pinned(chat: TunnelChatConversationSnapshot) = chat.conversationId in pins
+
+    fun togglePin(chat: TunnelChatConversationSnapshot) {
+        pins = if (pinned(chat)) pins - chat.conversationId else pins + chat.conversationId
+        prefs.edit().putStringSet("pins", pins).apply()
+    }
+
+    private fun lastReceived(chat: TunnelChatConversationSnapshot) = chat.messages.lastOrNull {
+        it.senderEndpointId == chat.remoteEndpointId && when (it.kind) {
+            ChatMessageKind.TEXT, ChatMessageKind.AI_FORMAL, ChatMessageKind.HUMAN_FORMAL,
+            ChatMessageKind.IMAGE, ChatMessageKind.FILE -> true
+            else -> false
+        }
+    }?.messageId
+
+    fun unread(chat: TunnelChatConversationSnapshot): Boolean {
+        val last = lastReceived(chat) ?: return false
+        val key = "read/" + chat.conversationId
+        return last != (read[key] ?: prefs.getString(key, null))
+    }
+
+    fun markRead(chat: TunnelChatConversationSnapshot) {
+        val last = lastReceived(chat) ?: return
+        val key = "read/" + chat.conversationId
+        read[key] = last
+        prefs.edit().putString(key, last).apply()
+    }
+}
+
+@Composable
+internal fun rememberInboxMarks(settings: TunnelChatSettings): InboxMarks {
+    val context = LocalContext.current
+    return remember(context, settings.platformOrigin, settings.endpointId) {
+        InboxMarks(context, settings.platformOrigin, settings.endpointId)
+    }
+}
+
 @Composable
 internal fun TunnelChatScreen(
-    runtime: TunnelChatRuntime, runtimeState: TunnelChatRuntimeState, visible: Boolean,
+    runtime: TunnelChatRuntime, runtimeState: TunnelChatRuntimeState, marks: InboxMarks, visible: Boolean,
     selectedConversationId: String?, onSelect: (String?) -> Unit, onSettings: () -> Unit,
 ) {
     val settings = runtime.settings()
@@ -144,7 +191,7 @@ internal fun TunnelChatScreen(
             if (!discover && selected != null) {
                 key(settings.platformOrigin, settings.endpointId) {
                     drafts.SaveableStateProvider(selected.conversationId) {
-                        TunnelConversationPanel(runtime, selected, closeConversation, onSettings)
+                        TunnelConversationPanel(runtime, selected, marks, visible, closeConversation, onSettings)
                     }
                 }
                 return@Column
@@ -182,8 +229,8 @@ internal fun TunnelChatScreen(
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                         contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (filtered.isEmpty()) item { Note("暂无${filter}消息") }
-                        items(filtered, key = { it.conversationId }) { conversation ->
-                            TunnelConversationRow(conversation, zone, today) { onSelect(conversation.conversationId) }
+                        items(filtered.sortedByDescending(marks::pinned), key = { it.conversationId }) { conversation ->
+                            TunnelConversationRow(conversation, marks, zone, today) { onSelect(conversation.conversationId) }
                         }
                     }
                 }
@@ -339,26 +386,33 @@ private fun TunnelDirectory(
 
 @Composable
 private fun TunnelConversationRow(
-    conversation: TunnelChatConversationSnapshot, zone: ZoneId, today: LocalDate, onOpen: () -> Unit,
+    conversation: TunnelChatConversationSnapshot, marks: InboxMarks, zone: ZoneId, today: LocalDate, onOpen: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     var focused by remember { mutableStateOf(false) }
+    val pinned = marks.pinned(conversation)
+    val unread = marks.unread(conversation)
     val preview = remember(conversation.messages) { conversation.preview() }
     val id = conversation.remoteEndpointId.let { if (it.length <= 12) it else "…${it.takeLast(8)}" }
     val subtitle = listOfNotNull(conversation.receptionLabel, preview?.text ?: "暂无消息").joinToString(" · ")
     Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(shape).background(colors.surfaceVariant)
         .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline, shape)
-        .onFocusChanged { focused = it.isFocused }.clickable(role = Role.Button, onClick = onOpen).padding(12.dp),
+        .onFocusChanged { focused = it.isFocused }
+        .combinedClickable(role = Role.Button, onClick = onOpen, onLongClickLabel = if (pinned) "取消置顶" else "置顶会话",
+            onLongClick = { marks.togglePin(conversation) }).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(40.dp).background(colors.secondary, CircleShape), contentAlignment = Alignment.Center) {
             Icon(if (conversation.outgoing) Lucide.MessagesSquare else Lucide.UserRound, contentDescription = null,
                 modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariantSummary)
+            if (unread) Box(Modifier.align(Alignment.TopEnd).size(10.dp).background(colors.primary, CircleShape)
+                .semantics { contentDescription = "有未读消息" })
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (pinned) Icon(Lucide.Pin, "已置顶", Modifier.size(14.dp), tint = colors.primary)
                     Text(conversation.peerLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(id, fontSize = 12.sp, color = colors.onSurface, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -434,6 +488,7 @@ internal fun conversationTime(createdAt: Long, zone: ZoneId, today: LocalDate): 
 private fun TunnelConversationPanel(
     runtime: TunnelChatRuntime,
     conversation: TunnelChatConversationSnapshot,
+    marks: InboxMarks, visible: Boolean,
     onBack: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -534,7 +589,7 @@ private fun TunnelConversationPanel(
             }
         }
         Divider()
-        TunnelTimeline(runtime, conversation, Modifier.weight(1f), canExport = !busy && exportMessage == null) { message ->
+        TunnelTimeline(runtime, conversation, marks, visible, Modifier.weight(1f), canExport = !busy && exportMessage == null) { message ->
             val attachment = runCatching { message.attachment() }.getOrNull() ?: return@TunnelTimeline
             try {
                 exportMessage = message.messageId
@@ -725,12 +780,21 @@ internal fun tunnelMessageStartsGroup(previous: Long?, current: Long, zone: Zone
 }
 
 @Composable
-private fun TunnelTimeline(runtime: TunnelChatRuntime, conversation: TunnelChatConversationSnapshot, modifier: Modifier,
+private fun TunnelTimeline(runtime: TunnelChatRuntime, conversation: TunnelChatConversationSnapshot,
+    marks: InboxMarks, visible: Boolean, modifier: Modifier,
     canExport: Boolean, onExport: (ChatMessage) -> Unit,
 ) {
     val messages = remember(conversation.messages) { conversation.messages.takeLast(40).asReversed() }
     val state = rememberLazyListState()
     val latest = messages.firstOrNull()?.timelineKey
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val atLatest by remember(state, latest) {
+        derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.key == latest } }
+    }
+    val unread = marks.unread(conversation)
+    LaunchedEffect(visible, focused, latest, atLatest, unread) {
+        if (visible && focused && atLatest && unread) marks.markRead(conversation)
+    }
     LaunchedEffect(latest) {
         // 列表在插入消息后可能暂时保留上一条为首项；读历史时不拉回到底部。
         if (latest != null && state.firstVisibleItemIndex <= 1 && state.firstVisibleItemScrollOffset == 0) state.scrollToItem(0)
@@ -760,6 +824,11 @@ private fun TunnelTimeline(runtime: TunnelChatRuntime, conversation: TunnelChatC
                     else -> conversation.connectionLabel
                 }, pill = true)
             }
+        }
+        if (unread && !atLatest && state.firstVisibleItemIndex > 0) {
+            val scope = rememberCoroutineScope()
+            Action("查看新消息", { scope.launch { state.animateScrollToItem(0) } },
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), primary = true)
         }
     }
 }

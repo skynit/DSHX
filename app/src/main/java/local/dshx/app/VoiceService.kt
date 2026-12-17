@@ -82,7 +82,8 @@ class VoiceService : Service() {
 
     private fun notification(status: String): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), flags)
+        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
+            .setAction(MainActivity.SHOW_VOICE).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
         val stop = PendingIntent.getService(this, 3, Intent(this, VoiceService::class.java).setAction("stop"), flags)
         return Notification.Builder(this, "voice").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("DSHX · $status").setContentText("点此返回语音对话，可随时停止麦克风")

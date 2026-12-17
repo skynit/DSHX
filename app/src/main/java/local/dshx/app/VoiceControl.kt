@@ -67,9 +67,14 @@ class VoiceControl(private val context: Context, private val engine: Engine) {
     // 只取消由语音页启动的对话，不影响在设置里单独开启的后台唤醒和下载。
     internal var talkRequested = false
     private var talkGeneration = -1L
+    internal val talking get() = state.active && talkGeneration == generation
+    internal var keepTalking: Boolean
+        get() = preferences.getBoolean("keepTalking", false)
+        set(value) { preferences.edit().putBoolean("keepTalking", value).apply() }
+
     internal fun leaveTalk() {
         talkRequested = false
-        if (state.active && talkGeneration == generation) stop()
+        if (talking && !keepTalking) stop()
     }
 
     private var version = 0L

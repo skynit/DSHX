@@ -54,6 +54,25 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+internal fun AppPage.matchesSetting(query: String): Boolean {
+    val keywords = when (this) {
+        AppPage.Assistant -> "人设 名称 称呼 风格"
+        AppPage.Library -> "记忆 技能 文件 文档 资料"
+        AppPage.VoiceOptions -> "麦克风 识别 录音 唤醒 朗读 播报 语速 音色 TTS ASR 模型 下载 打断 切换页面"
+        AppPage.Tasks -> "本地小模型 导入 下载 分工"
+        AppPage.Permissions -> "无障碍 通知 位置 定位 联系人 短信 文件 截图 日历 蓝牙 相机"
+        AppPage.Apps -> "小程序"
+        AppPage.Hosting -> "培养 托管"
+        AppPage.TunnelChat -> "穿透聊天 消息 端点 访客 隐身"
+        AppPage.WebShares -> "网页共享 链接"
+        AppPage.Backup -> "导出 还原 会话 附件"
+        AppPage.Update -> "版本 升级"
+        AppPage.Settings -> "外观 主题 浅色 深色 白天 夜间 黑夜 暗色 跟随系统"
+        else -> ""
+    }
+    return title.contains(query, ignoreCase = true) || keywords.contains(query, ignoreCase = true)
+}
+
 @Composable
 internal fun SettingsContent(
     page: AppPage, engine: EngineState, theme: String, onTheme: (String) -> Unit, onStop: () -> Unit,
@@ -68,44 +87,52 @@ internal fun SettingsContent(
 ) {
     when (page) {
         AppPage.Settings -> {
-            Section("助手")
-            Panel(padding = 0) {
-                SettingsLink(Lucide.UserRound, "助手与资料") { onPage(AppPage.Assistant) }
-                Divider()
-                SettingsLink(Lucide.Mic, "语音交互", VoiceModels.recognitionOptions.getValue(state.recognition)) { onPage(AppPage.VoiceOptions) }
-                Divider()
-                SettingsLink(Lucide.Workflow, "任务分工", if (voice.local) "已开启" else "未开启") { onPage(AppPage.Tasks) }
-            }
-            Section("设备与扩展")
-            Panel(padding = 0) {
-                SettingsLink(Lucide.Smartphone, "手机操作与权限") { onPage(AppPage.Permissions) }
-                Divider()
-                SettingsLink(Lucide.Blocks, "微应用") { onPage(AppPage.Apps) }
-                Divider()
-                SettingsLink(Lucide.FlaskConical, "实验体") { onPage(AppPage.Hosting) }
-            }
-            Section("连接")
-            Panel(padding = 0) {
-                SettingsLink(Lucide.MessagesSquare, "穿透聊天", when (tunnelChatState.status) {
-                    Status.DISABLED -> "未开启"
-                    Status.STARTING -> "连接中"
-                    Status.ONLINE -> "已连接"
-                    Status.OFFLINE -> "离线"
-                    Status.FAILED -> "连接异常"
-                }) { onPage(AppPage.TunnelChat) }
-                Divider()
-                SettingsLink(Lucide.Globe, "网页共享") { onPage(AppPage.WebShares) }
-            }
-            Section("应用")
-            Panel(padding = 0) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsTitle("外观")
-                    SettingsOptions(theme, listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"), onSelect = onTheme)
+            val search = rememberTextFieldState()
+            val query = search.text.toString().trim()
+            LibrarySearch(search, "搜索设置")
+            val sections = listOf(
+                "助手" to listOf(AppPage.Assistant, AppPage.VoiceOptions, AppPage.Tasks),
+                "设备与扩展" to listOf(AppPage.Permissions, AppPage.Apps, AppPage.Hosting),
+                "连接" to listOf(AppPage.TunnelChat, AppPage.WebShares),
+                "应用" to listOf(AppPage.Settings, AppPage.Backup, AppPage.Update),
+            )
+            val matches = sections.map { (name, pages) -> name to pages.filter { it.matchesSetting(query) } }
+            if (query.isNotEmpty() && AppPage.Library.matchesSetting(query)) {
+                Panel(padding = 0) { LinkRow("知识库", "资料、记忆、文件和技能", onLibrary) }
+            } else if (matches.all { it.second.isEmpty() }) Note("未找到相关设置，试试“语音”或“权限”。")
+            for ((name, pages) in matches) {
+                if (pages.isEmpty()) continue
+                Section(name)
+                Panel(padding = 0) {
+                    pages.forEachIndexed { index, target ->
+                        if (index > 0) Divider()
+                        val open = { onPage(target) }
+                        when (target) {
+                            AppPage.Assistant -> SettingsLink(Lucide.UserRound, target.title, click = open)
+                            AppPage.VoiceOptions -> SettingsLink(Lucide.Mic, target.title,
+                                VoiceModels.recognitionOptions.getValue(state.recognition), open)
+                            AppPage.Tasks -> SettingsLink(Lucide.Workflow, target.title, if (voice.local) "已开启" else "未开启", open)
+                            AppPage.Permissions -> SettingsLink(Lucide.Smartphone, target.title, click = open)
+                            AppPage.Apps -> SettingsLink(Lucide.Blocks, target.title, click = open)
+                            AppPage.Hosting -> SettingsLink(Lucide.FlaskConical, target.title, click = open)
+                            AppPage.TunnelChat -> SettingsLink(Lucide.MessagesSquare, "穿透聊天", when (tunnelChatState.status) {
+                                Status.DISABLED -> "未开启"
+                                Status.STARTING -> "连接中"
+                                Status.ONLINE -> "已连接"
+                                Status.OFFLINE -> "离线"
+                                Status.FAILED -> "连接异常"
+                            }, open)
+                            AppPage.WebShares -> SettingsLink(Lucide.Globe, target.title, click = open)
+                            AppPage.Settings -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsTitle("外观")
+                                SettingsOptions(theme, listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"), onSelect = onTheme)
+                            }
+                            AppPage.Backup -> LinkRow(target.title, "会话与附件的导出、恢复", open)
+                            AppPage.Update -> LinkRow(target.title, "检查新版本与更新内容", open)
+                            else -> Unit
+                        }
+                    }
                 }
-                Divider()
-                LinkRow("备份与恢复", "会话与附件的导出、恢复", { onPage(AppPage.Backup) })
-                Divider()
-                LinkRow("应用更新", "检查新版本与更新内容", { onPage(AppPage.Update) })
             }
         }
         AppPage.Assistant -> {
@@ -507,6 +534,7 @@ private fun AssistantSettings(store: AssistantStore) {
 private fun VoiceSettings(voice: VoiceControl, state: VoiceControl.State, action: (String) -> Unit) {
     val wake = rememberTextFieldState(voice.wakeWord)
     val wordOpen = rememberSaveable { mutableStateOf(false) }
+    var keepTalking by remember { mutableStateOf(voice.keepTalking) }
     var interrupt by rememberSaveable { mutableStateOf(voice.interrupt) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -559,6 +587,11 @@ private fun VoiceSettings(voice: VoiceControl, state: VoiceControl.State, action
     VoiceOutputSettings(voice, state, action)
     Section("对话体验")
     Panel(padding = 0) {
+        SettingsSwitch("切换页面后继续语音", "开启后可在其他页面返回或结束对话，麦克风会继续工作。", keepTalking, !state.active) {
+            keepTalking = it
+            voice.keepTalking = it
+        }
+        Divider()
         SettingsSwitch("语音打断", "回答或播报时可直接说话打断；也可点按「打断回答」插话。", interrupt, !state.active) {
             interrupt = it; voice.interrupt = it
         }

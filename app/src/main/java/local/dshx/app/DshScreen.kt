@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -119,10 +120,12 @@ private const val TUNNEL_TAB = 4
 internal val LocalStatusColor = staticCompositionLocalOf { Color(0xFF23845F) }
 internal val LocalWarningColor = staticCompositionLocalOf { Color(AppColors(dark = false).warning) }
 
+internal fun isDarkTheme(theme: String, systemDark: Boolean) = theme == "dark" || theme == "system" && systemDark
+
 /** One semantic palette is shared by the Miuix controls and product surfaces. */
 @Composable
 private fun AppTheme(theme: String, content: @Composable () -> Unit) {
-    val dark = theme == "dark" || theme == "system" && isSystemInDarkTheme()
+    val dark = isDarkTheme(theme, isSystemInDarkTheme())
     val palette = remember(dark) { AppColors(dark) }
     val background = Color(palette.background)
     val surface = Color(palette.surface)
@@ -183,7 +186,6 @@ fun DshScreen(
     chat: @Composable (Modifier, Boolean) -> Unit,
     canSwipeChat: (Int) -> Boolean = { true },
     startup: Boolean = false, onStartupFinished: () -> Unit = {},
-    accessibilityNotice: Boolean = false, onAccessibilityDismiss: () -> Unit = {},
     onApps: (String, org.json.JSONObject) -> org.json.JSONObject = { _, _ -> error("微应用管理尚未连接。") },
     onCreateApp: (org.json.JSONObject) -> org.json.JSONObject = { error("微应用创建尚未连接。") },
     enginePage: String? = null, onEnginePageHandled: () -> Unit = {},
@@ -221,6 +223,7 @@ fun DshScreen(
         else -> page.previous
     }
     val showTabs = page in listOf(AppPage.Home, AppPage.Chat, AppPage.Voice, AppPage.TunnelInbox, AppPage.Settings)
+    val marks = rememberInboxMarks(tunnelChat.settings())
     val tunnelConversationOpen = page == AppPage.TunnelInbox &&
         tunnelChatState.conversations.any { it.conversationId == tunnelConversationId }
     val visited = remember { mutableSetOf(page) }
@@ -286,6 +289,7 @@ fun DshScreen(
     LaunchedEffect(enginePage, startup, running) {
         if (!startup) when (enginePage) {
             "chat" -> if (running) { selectTab(1); onEnginePageHandled() }
+            "voice" -> { selectTab(3); onEnginePageHandled() }
             "logs" -> { openLogs(); onEnginePageHandled() }
         }
     }
@@ -294,15 +298,6 @@ fun DshScreen(
         if (startup) {
             StartupScreen(state, onStartupFinished)
             return@AppTheme
-        }
-        if (accessibilityNotice) MemoryDialog("开启无障碍服务", onAccessibilityDismiss) {
-            Text("允许 DSHX 读取屏幕内容、执行点击和滑动。请在系统设置中开启「DSHX 手机操作」。",
-                fontSize = 14.sp, lineHeight = 22.sp, color = MiuixTheme.colorScheme.onSurface)
-            Note("暂不开启也可以继续对话，手机操作功能将不可用。")
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("去开启", { onPhonePermission("accessibility") }, Modifier.fillMaxWidth(), primary = true)
-                Action("稍后", onAccessibilityDismiss, Modifier.fillMaxWidth())
-            }
         }
         if (confirmStop) MemoryDialog("停止本机服务？", { confirmStop = false }) {
             Note("对话和语音将暂停，已有记录会保留。之后可在工作台重新启动。")
@@ -323,9 +318,22 @@ fun DshScreen(
                 }
             },
             bottomBar = {
-                if (showTabs && !keyboardOpen && !tunnelConversationOpen) Column(
-                    Modifier.background(MiuixTheme.colorScheme.surfaceVariant),
-                ) {
+                val showVoice = page != AppPage.Voice && voiceState.active && voice.talking
+                val showNavigation = showTabs && !keyboardOpen && !tunnelConversationOpen
+                if (showVoice || showNavigation) Column(Modifier.background(MiuixTheme.colorScheme.surfaceVariant)) {
+                    if (showVoice) {
+                        Divider()
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button,
+                                onClickLabel = "返回语音对话") { selectTab(3) },
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Lucide.AudioLines, null, Modifier.size(20.dp), tint = MiuixTheme.colorScheme.primary)
+                                Text(voiceState.status, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            VoiceButton("结束语音", Lucide.PhoneOff, { onVoice("stop") }, danger = true)
+                        }
+                    }
+                    if (!showNavigation) return@Column
                     Divider()
                     Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -342,6 +350,10 @@ fun DshScreen(
                                     if (selected) colors.primary.copy(alpha = 0.11f) else Color.Transparent,
                                     RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
                                     Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = color)
+                                    if (index == TUNNEL_TAB && tunnelChatState.conversations.any(marks::unread)) {
+                                        Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(colors.primary, RoundedCornerShape(4.dp))
+                                            .semantics { contentDescription = "有未读消息" })
+                                    }
                                 }
                                 Text(label, fontSize = 12.sp, color = color, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                             }
@@ -376,7 +388,7 @@ fun DshScreen(
                         VoiceChat(Modifier.fillMaxSize(), voice, voiceState, running, state.busy, onVoice, onStart,
                             onSettings = { openSettings(AppPage.VoiceOptions) })
                     } else if (shownPage == AppPage.TunnelInbox) {
-                        TunnelChatScreen(tunnelChat, tunnelChatState, visible = current,
+                        TunnelChatScreen(tunnelChat, tunnelChatState, marks, visible = current,
                             selectedConversationId = tunnelConversationId, onSelect = { tunnelConversationId = it }, onSettings = {
                             backGesture.reset()
                             tunnelSettings = true
@@ -485,7 +497,10 @@ fun DshScreen(
 }
 
 @Composable
-internal fun DictationDialog(state: VoiceControl.State, error: String?, start: () -> Unit, insert: () -> Unit, close: () -> Unit) {
+internal fun DictationDialog(
+    state: VoiceControl.State, error: String?, start: (String) -> Unit, insert: (String) -> Unit,
+    close: () -> Unit, setup: () -> Unit,
+) {
     MemoryDialog("语音输入", close) {
         Note(VoiceModels.recognitionOptions.getValue(state.recognition))
         when {
@@ -493,18 +508,23 @@ internal fun DictationDialog(state: VoiceControl.State, error: String?, start: (
                 VoiceStatus(state, true)
                 Action("取消收音", close, Modifier.fillMaxWidth(), danger = true)
             }
-            !state.speechAvailable -> Note("请先在语音页准备识别模型或启用系统识别。")
             state.draft.isNotBlank() -> {
-                SelectionContainer { Text(state.draft, fontSize = 16.sp, lineHeight = 24.sp) }
-                Note(error ?: "填入后可以继续编辑，不会自动发送。")
+                val draft = rememberTextFieldState(state.draft)
+                val text = draft.text.toString().trim()
+                AssistantField("识别结果", draft, 8000, false, 6, minLines = 2, bottomSpacing = 0.dp)
+                Note(error ?: state.error ?: "确认后填入输入框，不会自动发送。")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("重新录入", start, Modifier.weight(1f))
-                    Action("填入对话", insert, Modifier.weight(1f), primary = true)
+                    Action("重新录入", { start(text) }, Modifier.weight(1f), enabled = text.length <= 8000)
+                    Action("填入对话", { insert(text) }, Modifier.weight(1f), enabled = text.length in 1..8000, primary = true)
                 }
+            }
+            !state.speechAvailable -> {
+                Note("请先准备识别模型或启用系统识别。")
+                Action("前往语音页", setup, Modifier.fillMaxWidth(), primary = true)
             }
             else -> {
                 Note(state.error ?: "点击开始后说话，停顿后自动识别。")
-                Action("开始语音输入", start, Modifier.fillMaxWidth(), primary = true, icon = Lucide.Mic)
+                Action("开始语音输入", { start("") }, Modifier.fillMaxWidth(), primary = true, icon = Lucide.Mic)
             }
         }
     }
@@ -802,7 +822,7 @@ internal fun SettingsSwitch(title: String, summary: String, checked: Boolean, en
 }
 
 @Composable
-internal fun MemorySettings(store: MemoryStore, running: Boolean, visible: Boolean, call: (String, org.json.JSONObject) -> org.json.JSONObject) {
+internal fun MemorySettings(search: TextFieldState, store: MemoryStore, running: Boolean, visible: Boolean, call: (String, org.json.JSONObject) -> org.json.JSONObject) {
     var saved by remember { mutableStateOf<MemoryStore.Settings?>(null) }
     var status by remember { mutableStateOf<MemoryStore.Status?>(null) }
     var rows by remember { mutableStateOf<List<MemoryStore.Entry>?>(null) }
@@ -818,7 +838,6 @@ internal fun MemorySettings(store: MemoryStore, running: Boolean, visible: Boole
     val summary = rememberTextFieldState()
     val content = rememberTextFieldState()
     val expiry = rememberTextFieldState()
-    val search = rememberTextFieldState()
     var filter by rememberSaveable { mutableStateOf("all") }
     var confirmation by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -1255,7 +1274,7 @@ private fun Info(label: String, value: String) {
 
 /** 延续现有记忆弹层和主题，原生仅保留编辑草稿与已经校验的状态。 */
 @Composable
-internal fun KnowledgeSettings(store: KnowledgeStore, running: Boolean, visible: Boolean, transfer: KnowledgeStore.Transfer, picking: Boolean,
+internal fun KnowledgeSettings(query: TextFieldState, store: KnowledgeStore, running: Boolean, visible: Boolean, transfer: KnowledgeStore.Transfer, picking: Boolean,
                               call: (String, org.json.JSONObject) -> org.json.JSONObject,
                               file: (String, org.json.JSONObject) -> Unit) {
     var status by remember { mutableStateOf<KnowledgeStore.Status?>(null) }
@@ -1288,7 +1307,6 @@ internal fun KnowledgeSettings(store: KnowledgeStore, running: Boolean, visible:
     val title = rememberTextFieldState(savedDraft?.title.orEmpty())
     val note = rememberTextFieldState(savedDraft?.note.orEmpty())
     val body = rememberTextFieldState(savedDraft?.text.orEmpty())
-    val query = rememberTextFieldState()
     val savedCollection = remember(store) { store.collectionDraft }
     val collectionTitle = rememberTextFieldState(savedCollection?.optString("title").orEmpty())
     var collectionEditing by remember { mutableStateOf(savedCollection?.optJSONObject("editing")?.let { KnowledgeStore.collection(it) }) }
@@ -1535,11 +1553,15 @@ internal fun KnowledgeSettings(store: KnowledgeStore, running: Boolean, visible:
         }
     }
 
+    val keyword = query.text.toString().trim()
+    LaunchedEffect(keyword) { searchResults = null }
     fun searchDocuments() {
         if (!available || query.text.isBlank()) return
-        val data = org.json.JSONObject().put("query", query.text.toString().trim()).put("limit", 6).put("kind", "document")
+        val collection = selected
+        val data = org.json.JSONObject().put("query", keyword).put("limit", 6).put("kind", "document")
         collections.firstOrNull { it.id == selected }?.let { data.put("withinRef", "kb:collection:${it.id}:r${it.revision}") }
         request("search", data) { result ->
+            if (keyword != query.text.toString().trim() || selected != collection) return@request
             searchResults = KnowledgeStore.search(result)
             searchMode = if (result.getString("mode") == "hybrid") "关键词与语义检索" else "关键词检索"
             result.optString("degradedReason").takeIf { it.isNotBlank() }?.let { message = it }
@@ -1551,7 +1573,7 @@ internal fun KnowledgeSettings(store: KnowledgeStore, running: Boolean, visible:
                 Action("添加", onClick = { page = "add" }, enabled = available, primary = true, icon = Lucide.Plus)
                 LibraryIcon(Lucide.Settings2, "资料管理", { page = "manage" }, running && !loading)
             }
-            LibrarySearch(query, "搜索资料正文", ::searchDocuments)
+            LibrarySearch(query, "筛选标题，点箭头搜索正文", ::searchDocuments)
             if (collections.isNotEmpty()) LibraryFilters(listOf("" to "全部资料") + collections.map { it.id to it.title }, selected) {
                 selected = it; searchResults = null
             }
@@ -1588,8 +1610,10 @@ internal fun KnowledgeSettings(store: KnowledgeStore, running: Boolean, visible:
                         }
                         if (matches.isEmpty()) Note("没有匹配内容，可换一个关键词。")
                     } else {
-                        val rows = sources.filter { it.state != "deleted" && (selected.isBlank() || it.collectionId == selected) }
-                        if (rows.isEmpty() && running && !loading && failure == null) LibraryEmpty(Lucide.BookOpen,
+                        val rows = sources.filter { it.state != "deleted" && (selected.isBlank() || it.collectionId == selected)
+                            && it.title.contains(keyword, ignoreCase = true) }
+                        if (rows.isEmpty() && keyword.isNotEmpty() && available) Note("未找到匹配标题，点搜索箭头可检索正文。")
+                        else if (rows.isEmpty() && running && !loading && failure == null) LibraryEmpty(Lucide.BookOpen,
                             if (selected.isBlank()) "建立你的资料库" else "这个集合还没有资料",
                             "把常用文档放在这里，随时搜索和用于对话。") {
                             if (collections.isEmpty()) Action("创建第一个集合", onClick = { page = "collections" }, enabled = available, icon = Lucide.Plus)
